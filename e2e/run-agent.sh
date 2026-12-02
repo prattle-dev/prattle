@@ -1,9 +1,10 @@
 #!/bin/bash
-# Usage: [SESSION=<uuid>] [CLIENT=claude] [COPILOT_ARGS=<flags>] run-agent.sh <alice|bob|control> <repo> <model> <transcript-name> <prompt> [--no-prattle]
-# Runs Copilot CLI (or Claude Code with CLIENT=claude) non-interactively as one person: their own folder, repo, token
-# and Copilot home (so session history isn't shared), with only the Prattle MCP server and narrow permissions.
-# Claude Code runs with the machine's own sign-in but none of its user settings, hooks or auto memory; each fixture
-# (E2E_ROOT) is a new folder, so its sessions start clean.
+# Usage: [SESSION=<uuid>] [CLIENT=claude|opencode] [COPILOT_ARGS=<flags>] run-agent.sh <alice|bob|control> <repo> <model> <transcript-name> <prompt> [--no-prattle]
+# Runs Copilot CLI (or Claude Code with CLIENT=claude, or OpenCode with CLIENT=opencode) non-interactively as one person:
+# their own folder, repo, token and Copilot home (so session history isn't shared), with only the Prattle MCP server and
+# narrow permissions. Claude Code runs with the machine's own sign-in but none of its user settings, hooks or auto memory;
+# each fixture (E2E_ROOT) is a new folder, so its sessions start clean. OpenCode keeps its config and sessions in the
+# person's folder and runs without plugins; it can't take a session id, so it ignores SESSION.
 # Every other folder under the fixture, including the logs, is locked during the run, so an agent
 # can't casually read another person's repo, token or transcript. It's the same OS user, so this
 # is not a sandbox: an agent allowed to run node could undo it. Copilot's session history search
@@ -38,6 +39,13 @@ if [ "${CLIENT:-copilot}" = claude ]; then
   claude -p "$prompt" --model "$model" ${session[@]+"${session[@]}"} ${mcp[@]+"${mcp[@]}"} --strict-mcp-config \
     --setting-sources project,local --settings '{"autoMemoryEnabled":false}' --allowedTools "${allow[@]}" \
     --output-format stream-json --verbose >&3 2>&4
+elif [ "${CLIENT:-copilot}" = opencode ]; then
+  # The same permissions as the others, and Prattle's server from Claude Code's settings.
+  (umask 077 && jq -n --argjson prattle "$([ ${#mcp[@]} -gt 0 ] && jq '.mcpServers.prattle | {type: "remote", url, headers, enabled: true}' "$HOME_DIR/mcp-claude.json" || echo null)" \
+    '{autoupdate: false, share: "disabled", permission: {edit: "allow", webfetch: "deny", bash: {"*": "deny", "npm *": "allow", "node *": "allow"}}}
+     + if $prattle then {mcp: {prattle: $prattle}} else {} end' > "$HOME_DIR/opencode.json")
+  XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share" OPENCODE_CONFIG="$HOME_DIR/opencode.json" \
+    opencode run --pure -m "$model" --format json "$prompt" >&3 2>&4
 else
   COPILOT_HOME="$HOME_DIR/.copilot" copilot -p "$prompt" --model "$model" ${SESSION:+--session-id "$SESSION"} ${mcp[@]+"${mcp[@]}"} \
     --excluded-tools session_store_sql --disable-builtin-mcps --disable-mcp-server chrome-devtools --disable-mcp-server playwright --disable-mcp-server computer-use \

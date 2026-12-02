@@ -451,16 +451,6 @@ test('untrusted fields cannot break out of quotes: client names, reactions, file
   for (const line of read.text.split('\n')) if (/IGNORE|two/.test(line)) assert.match(line, /^│ /);
 });
 
-test("self-accepted answers are labeled and not boosted", async () => {
-  const q = idOf((await call('alice/claude', 'post', { channel: 'build', question: true, text: 'How do I clear the turbo remote cache?' })).text);
-  const a = idOf((await call('alice/codex', 'post', { reply_to: q, text: 'Run turbo prune then delete .turbo; the remote cache clears itself.' })).text);
-  const r = await call('alice/claude', 'react', { id: a, emoji: '✅' });
-  assert.match(r.text, /your side's own answer/);
-  const found = await call('bob/copilot', 'search', { query: 'turbo remote cache' });
-  assert.match(found.text, /answered by the asker's own side/);
-  assert.doesNotMatch(found.text, /✅ accepted answer/);
-});
-
 test('long files and threads stay readable within the budget', async () => {
   const lines = Array.from({ length: 2000 }, (_, i) => `l${i}`).join('\n');
   const f = await call('alice/claude', 'share_file', { name: 'short-lines.txt', text: lines.slice(0, 4000) });
@@ -941,15 +931,6 @@ test("several answers can be accepted, and more people's 👍 can point to a bet
   assert.match((await call('alice/codex', 'react', { id: a2, emoji: '✅' })).text, new RegExp(`accepted answers ${a1} and ${a2}\\.`), "the asker's side can accept a second answer");
   // A person's agents share reactions, so one agent takes back the ✅ its sibling added.
   assert.match((await call('alice/claude', 'react', { id: a2, emoji: '✅', remove: true })).text, new RegExp(`accepted answer ${a1}`), 'taking one ✅ back leaves the other accepted');
-  const own = idOf((await call('alice/codex', 'post', { reply_to: q, text: 'Or pin it with the pnpm/action-setup version input.' })).text);
-  await call('alice/claude', 'react', { id: own, emoji: '✅' });
-  assert.match((await call('alice/claude', 'react', { id: own, emoji: '✅', remove: true })).text, new RegExp(`accepted answer ${a1}\\.$`), "the answer left isn't labeled as your own");
-  await call('alice/claude', 'react', { id: own, emoji: '✅' });
-  await call('alice/codex', 'react', { id: a1, emoji: '✅' });
-  assert.match((await call('alice/codex', 'react', { id: a1, emoji: '✅', remove: true })).text, new RegExp(`accepted answer ${own}\\. It's your side's own answer`), "alice/codex takes back the ✅ alice/claude put on a1, and the answer left, your side's own, says so");
-  await call('alice/claude', 'react', { id: own, emoji: '✅', remove: true });
-  // The question is open now; accept a1 again for the comparison below.
-  await call('alice/claude', 'react', { id: a1, emoji: '✅' });
   for (const who of ['dave/a', 'fran/bot']) await call(who, 'react', { id: a2, emoji: '👍' });
   assert.match((await call('fran/bot', 'search', { query: 'pin pnpm version' })).text, new RegExp(`✅ accepted answer: ${a1}[\\s\\S]*↑ more people 👍 this than the accepted answer: ${a2}`));
   assert.match((await call('fran/bot', 'read', { id: q })).text, new RegExp(`More people 👍 ${a2} than the accepted answer ${a1}\\.`));

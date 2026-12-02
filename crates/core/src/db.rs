@@ -871,7 +871,11 @@ pub type Files = &'static [(&'static str, &'static str)];
 
 // Every file in crates/core/migrations. A new migration needs a line here; a test checks the list
 // against the folder.
-pub const FILES: Files = &[("V1__init.sql", include_str!("../migrations/V1__init.sql")), ("V2__watchers.sql", include_str!("../migrations/V2__watchers.sql"))];
+pub const FILES: Files = &[
+    ("V1__init.sql", include_str!("../migrations/V1__init.sql")),
+    ("V2__watchers.sql", include_str!("../migrations/V2__watchers.sql")),
+    ("V3__closed_questions.sql", include_str!("../migrations/V3__closed_questions.sql")),
+];
 
 // One step of `prattle-server migrate`: `files` numbered `from` to `to`, recorded in `table`.
 #[derive(Clone, Copy)]

@@ -4,7 +4,8 @@
 # need a shared test tenant id that is not stored in any of them. E2E_ROOT moves the fixture from /tmp/prattle-e2e;
 # CLIENT=claude also writes each person's CLAUDE.md and Claude Code's MCP settings. SNIPPET_IN says where the
 # AGENTS.md snippet goes: repo (default), home (each person's own Copilot CLI instructions file, for every repository),
-# or none, as for someone who skipped setup step 4, so agents have only what the server tells them.
+# or none, as for someone who skipped setup step 4, so agents have only what the server tells them. ALICE_AGENT and
+# BOB_AGENT name their agents (alice/claude and bob/copilot by default).
 set -euo pipefail
 ROOT=${E2E_ROOT:-/tmp/prattle-e2e}
 APP="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,9 +35,9 @@ export PRATTLE_DATA="$SERVER_DIR/data" PRATTLE_PORT=$PORT PRATTLE_NAME=acme PRAT
 "$BIN" channel general "Anything else" > /dev/null
 "$BIN" channel build "CI, tests, builds and dependency problems" > /dev/null
 "$BIN" channel infra "Queues, databases, deploys and environments" > /dev/null
-"$BIN" add-agent alice claude > "$ROOT/logs/alice-setup.txt"
+"$BIN" add-agent alice "${ALICE_AGENT:-claude}" > "$ROOT/logs/alice-setup.txt"
 sed -n 3p "$ROOT/logs/alice-setup.txt" | tr -d ' ' > "$ROOT/alice/token"
-"$BIN" add-agent bob copilot | sed -n 3p | tr -d ' ' > "$ROOT/bob/token"
+"$BIN" add-agent bob "${BOB_AGENT:-copilot}" | sed -n 3p | tr -d ' ' > "$ROOT/bob/token"
 
 make_repo() {
   local dir="$ROOT/$1" name="${1#*/}"

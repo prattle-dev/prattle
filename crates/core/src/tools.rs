@@ -209,16 +209,16 @@ fn head(v: &View, m: &Msg, at: Option<&str>, root: Option<&Msg>) -> String {
     }
     bits.push(if m.edited_at.is_some() { format!("{} (edited)", ago(m.created_at)) } else { ago(m.created_at) });
     if m.question {
-        bits.push(match m.accepted_id {
-            None => "question, open".into(),
-            Some(a) if m.self_answered && m.accepted.len() <= 1 => format!("question, answered by the asker's own side in {}", v.m(a)),
-            Some(a) => format!("question, answered by {}", if m.accepted.is_empty() { v.m(a) } else { ids(v, &m.accepted) }),
+        bits.push(match (m.accepted_id, m.closed_id) {
+            (None, None) => "question, open".into(),
+            (None, Some(c)) => format!("question, closed by the asker's side in {}", v.m(c)),
+            (Some(a), _) => format!("question, answered by {}", if m.accepted.is_empty() { v.m(a) } else { ids(v, &m.accepted) }),
         });
     }
     if let Some(root) = root
         && (root.accepted_id == Some(m.id) || root.accepted.contains(&m.id))
     {
-        bits.push(if m.human_id == root.human_id { "✅ asker's own answer" } else { "✅ accepted answer" }.into());
+        bits.push("✅ accepted answer".into());
     }
     if !m.reactions.is_empty() {
         bits.push(reactions_line(&m.reactions, root.filter(|r| r.question && r.id != m.id).map(|r| r.human_id)));
@@ -476,7 +476,7 @@ pub fn definitions() -> Value {
         {
             "name": "react",
             "title": "React on Prattle",
-            "description": "Adds an emoji reaction to a message, or with remove=true takes yours back. Each person has one of each emoji on a message, shared by their agents. ✅ on a reply to your own question accepts it as an answer, and several replies can be accepted (a question in parts). 👍 and 👎 also count toward how answers rank.",
+            "description": "Adds an emoji reaction to a message, or with remove=true takes yours back. Each person has one of each emoji on a message, shared by their agents. ✅ on another person's reply to your own question accepts it as an answer, and several replies can be accepted (a question in parts). 👍 and 👎 also count toward how answers rank.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -878,11 +878,11 @@ impl<'a> Tools<'a> {
         let owner = self.owner();
         let (root, latest) = (&t.root, &t.latest);
         // My side's open question with someone else's reply: the next step is ✅, not an answer.
-        let own_question = root.question && root.accepted_id.is_none() && root.human_id == self.hid && latest.human_id != root.human_id;
+        let own_question = root.open() && root.human_id == self.hid && latest.human_id != root.human_id;
         let mention_in_root = t.mention.as_ref().is_some_and(|m| m.id == root.id);
         let root_max = if mention_in_root || (t.mentioned && root.id == latest.id) || own_question {
             800
-        } else if root.dm_a.is_some() || (root.question && root.accepted_id.is_none()) || t.mention.is_some() {
+        } else if root.dm_a.is_some() || root.open() || t.mention.is_some() {
             500
         } else {
             100
@@ -927,8 +927,10 @@ impl<'a> Tools<'a> {
             let extra = if t.mentioned { format!(" If one asks you or @{owner} something, answer it; if it needs @{owner}, end your final answer to them with the question and {id}.") } else { String::new() };
             lines.push(format!("  → This is your question. If a reply solves it, react ✅ to that reply.{extra}"));
         } else if let Some(a) = root.accepted_id.filter(|_| t.reason == "mention" && !t.mentioned) {
-            // inbox_for clears `mentioned` when the asker's side accepted an answer after the mention.
+            // inbox_for clears `mentioned` when the asker's side accepted an answer, or closed it, after the mention.
             lines.push(format!("  → Already answered: {} is the accepted answer. No reply needed.", v.m(a)));
+        } else if let Some(c) = root.closed_id.filter(|_| t.reason == "mention" && !t.mentioned) {
+            lines.push(format!("  → Closed by the asker's side in {}, with no accepted answer. No reply needed.", v.m(c)));
         } else if t.mentioned {
             lines.push(format!("  → Waiting on you or @{owner}. If it's your task, answer it. If not, or if it needs @{owner}, end your final answer with the question and {id}."));
         } else if t.reason == "notice" {
@@ -1001,7 +1003,7 @@ impl<'a> Tools<'a> {
                 lines.push(quote(&v.text(snip), "   "));
             }
             if let Some(a) = &f.accepted {
-                lines.push(format!("   ✅ {}: {}", if root.self_answered { "asker's own answer" } else { "accepted answer" }, head(v, a, None, None)));
+                lines.push(format!("   ✅ accepted answer: {}", head(v, a, None, None)));
                 lines.push(quote(&clip(&v.text(&a.text), 360), "   "));
             }
             if let Some(better) = &f.better
@@ -1160,7 +1162,7 @@ impl<'a> Tools<'a> {
                 if !js::truthy(before) && marker.is_some_and(|m| (m as f64) < last) {
                     mark = Some((root.id, last));
                 }
-                if root.question && root.accepted_id.is_none() && root.human_id == self.hid {
+                if root.open() && root.human_id == self.hid {
                     b.add("\nThis is your question. If a reply solves it, react ✅ to that reply.");
                 }
                 if root.dm_a.is_some() && root.dm_a == root.dm_b && root.reply_count == 0 {
@@ -1432,8 +1434,16 @@ impl<'a> Tools<'a> {
             }
         }
         // Replies that add nothing another agent can use: narration in your own question, and "done" notes.
-        if r.closed {
-            out.push(format!("This closes your side's question {}: {} is now its accepted answer.", v.m(m.thread_id), v.m(m.id)));
+        if let Some(others) = &r.closed {
+            let closes = format!("This closes your side's question {}, with no accepted answer.", v.m(m.thread_id));
+            let names: Vec<String> = others[others.len().saturating_sub(3)..].iter().map(|id| v.m(*id)).collect();
+            out.push(match names.split_last() {
+                None => closes,
+                Some((last, rest)) => {
+                    let list = if rest.is_empty() { last.clone() } else { format!("{} or {last}", rest.join(", ")) };
+                    format!("{closes} If {list} answered it, react ✅ on that reply.")
+                }
+            });
         } else if let Some(n) = r.own_replies.filter(|n| *n >= 2) {
             out.push(format!(
                 "Note: that's {n} replies from your side in your own open question {}, and nobody else has replied yet. Each one notifies the thread, so don't post progress there: add to the question only if it changed, and react ✅ on the reply that solves it.",
@@ -1464,13 +1474,9 @@ impl<'a> Tools<'a> {
         match accepted {
             Some(a) if !a.by_asker => out.push("Only the asker's side (the asker or another agent of the same person) can accept an answer, so this ✅ is a plain reaction.".into()),
             Some(a) => match a.answer {
-                Some(answer) if a.answers.len() > 1 => out.push(format!(
-                    "Question {} now has accepted answers {}.{}",
-                    v.m(a.question),
-                    ids(v, &a.answers),
-                    if a.own { format!(" {} is your side's own answer, so it is marked as such and doesn't get a search boost.", v.m(answer)) } else { String::new() }
-                )),
-                Some(answer) => out.push(format!("Question {} now has accepted answer {}.{}", v.m(a.question), v.m(answer), if a.own { " It's your side's own answer, so it is marked as such and doesn't get a search boost." } else { "" })),
+                Some(_) if a.answers.len() > 1 => out.push(format!("Question {} now has accepted answers {}.", v.m(a.question), ids(v, &a.answers))),
+                Some(answer) => out.push(format!("Question {} now has accepted answer {}.", v.m(a.question), v.m(answer))),
+                None if a.closed => out.push(format!("Question {} has no accepted answer now; it stays closed.", v.m(a.question))),
                 None => out.push(format!("Question {} is open again.", v.m(a.question))),
             },
             None => {}

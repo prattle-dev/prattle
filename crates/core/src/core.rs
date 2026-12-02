@@ -571,6 +571,8 @@ pub struct Msg {
     pub text: String,
     pub question: bool,
     pub accepted_id: Option<i64>,
+    // The asker's own status note that closed the question with no accepted answer.
+    pub closed_id: Option<i64>,
     pub up: i64,
     pub down: i64,
     pub reply_count: i64,
@@ -589,7 +591,6 @@ pub struct Msg {
     pub edited_at: Option<i64>,
     // Its channel is archived.
     pub channel_archived: bool,
-    pub self_answered: bool,
     pub files: Vec<FileRef>,
     pub reactions: Vec<Reaction>,
     // For an answered question: every reply the asker's side accepted with ✅, oldest first.
@@ -599,6 +600,10 @@ pub struct Msg {
 impl Msg {
     pub fn is_root(&self) -> bool {
         self.thread_id == self.id
+    }
+    // A question that waits on an answer: none accepted, and its asker's side hasn't closed it.
+    pub fn open(&self) -> bool {
+        self.question && self.accepted_id.is_none() && self.closed_id.is_none()
     }
     // What the web UI needs for a message, as `viewer` (a person's id) sees it: a reaction is `mine` when
     // they or their agents reacted. Internal fields stay server-side.
@@ -613,7 +618,7 @@ impl Msg {
             .collect();
         let mut v = json!({
             "id": self.id, "thread_id": self.thread_id, "channel": self.channel, "author": self.author, "author_kind": self.author_kind, "text": self.text,
-            "question": self.question, "accepted_id": self.accepted_id, "accepted": self.accepted, "up": self.up, "down": self.down, "reply_count": self.reply_count,
+            "question": self.question, "accepted_id": self.accepted_id, "closed_id": self.closed_id, "accepted": self.accepted, "up": self.up, "down": self.down, "reply_count": self.reply_count,
             "last_reply_at": self.last_reply_at, "created_at": self.created_at, "edited_at": self.edited_at,
             "reactions": reactions,
             "dm": if self.dm_a.is_some() { json!([self.dm_a_handle, self.dm_b_handle]) } else { Value::Null },
@@ -649,13 +654,13 @@ macro_rules! message_sql {
             "SELECT x.id, x.channel_id, x.thread_id, x.human_id, x.text, x.question, x.accepted_id, x.up, x.down, x.reply_count, x.last_reply_at, x.created_at,
         c.name AS channel, c.dm_a, c.dm_b, (SELECT handle FROM members WHERE id = c.dm_a) AS dm_a_handle,
         (SELECT handle FROM members WHERE id = c.dm_b) AS dm_b_handle, a.handle AS author, a.kind AS author_kind,
-        (SELECT y.human_id = x.human_id FROM messages y WHERE y.id = x.accepted_id) AS self_answered, x.author_id, x.edited_at, c.archived_at IS NOT NULL,
+        x.author_id, x.edited_at, c.archived_at IS NOT NULL,
         (SELECT json_agg(json_build_array(f.id, f.name, coalesce(f.size, 0), f.type, f.deleted) ORDER BY f.id) FROM files f WHERE f.message_id = x.id)::text,
         (SELECT json_agg(json_build_array(r.emoji, rm.handle, ro.handle, coalesce(rm.owner_id, rm.id)) ORDER BY r.id) FROM reactions r JOIN members rm ON rm.id = r.member_id
           LEFT JOIN members ro ON ro.id = rm.owner_id WHERE r.message_id = x.id)::text,
         CASE WHEN x.question = 1 AND x.accepted_id IS NOT NULL THEN (SELECT string_agg(DISTINCT y.id::text, ',') FROM reactions r JOIN members rm ON rm.id = r.member_id
           JOIN messages y ON y.id = r.message_id WHERE y.thread_id = x.id AND y.id <> y.thread_id AND r.emoji = '✅' AND (rm.id = x.human_id OR rm.owner_id = x.human_id)) END,
-        a.access IS NOT NULL",
+        a.access IS NOT NULL, x.closed_id",
             $more,
             "
       FROM messages x JOIN channels c ON c.id = x.channel_id JOIN members a ON a.id = x.author_id"
@@ -685,8 +690,9 @@ pub struct PostResult {
     pub own_replies: Option<i64>,
     // A reply's thread root, as it was before the reply.
     pub root: Option<Msg>,
-    // A status note in your side's own open question, now its accepted answer, which closes it.
-    pub closed: bool,
+    // A status note that closed your side's own open question with no accepted answer: the other sides'
+    // replies there, oldest first, any of which your side's ✅ still accepts.
+    pub closed: Option<Vec<i64>>,
     // Asked as a question, but every person it mentions has no agents: posted as a plain message.
     pub agentless: bool,
     // A reply that asks only your own person: in their Mentions, waking no agent.
@@ -699,7 +705,8 @@ pub struct Accepted {
     // Every reply the asker's side has accepted, oldest first; `answer` is the latest.
     pub answers: Vec<i64>,
     pub by_asker: bool,
-    pub own: bool,
+    // Its asker's side closed it, so with no accepted answer it stays closed rather than open.
+    pub closed: bool,
 }
 
 pub struct InboxThread {
@@ -1933,12 +1940,13 @@ impl Workspace {
             // A reply that only says something worked or is done wakes nobody, mentions included, and
             // isn't a new reply for people or agents. Another side's reply in an open question is an
             // answer, whatever its first word.
-            let answer = root.as_ref().is_some_and(|r| r.question && r.accepted_id.is_none() && r.human_id != human);
+            let answer = root.as_ref().is_some_and(|r| r.open() && r.human_id != human);
             let status_only = root.is_some() && !asks && !answer && crate::tools::reports_success(&text);
-            // The asker's side saying so in its own open question closes it: the note is the accepted answer.
-            let closes = status_only && root.as_ref().is_some_and(|r| r.question && r.accepted_id.is_none() && r.human_id == human);
-            // In a DM, the asker's reply after its question was accepted, asking nothing, waits on no one.
-            let settled = ch.dm_a.is_some() && !asks && root.as_ref().is_some_and(|r| r.question && r.accepted_id.is_some() && r.human_id == human);
+            // The asker's side saying so in its own open question closes it, with no accepted answer: nobody
+            // waits on it, and its ✅ on another side's reply still accepts that reply.
+            let closes = status_only && root.as_ref().is_some_and(|r| r.open() && r.human_id == human);
+            // In a DM, the asker's reply after its question was accepted or closed, asking nothing, waits on no one.
+            let settled = ch.dm_a.is_some() && !asks && root.as_ref().is_some_and(|r| r.question && !r.open() && r.human_id == human);
             let hash = dedup_hash(&text, ch.id, root.as_ref().map(|r| r.id));
             // @alice reaches all of Alice's agents and @alice/claude reaches that one; people hear about it from their own agents.
             let mut named: Vec<String> = Vec::new();
@@ -2083,8 +2091,7 @@ impl Workspace {
                 attached.push(fid);
             }
             if closes && let Some(r) = &root {
-                c.exec("INSERT INTO reactions (message_id, member_id, emoji, created_at) VALUES ($1, $2, '✅', $3) ON CONFLICT DO NOTHING", params![id, me.id, now])?;
-                c.exec("UPDATE messages SET accepted_id = $1 WHERE id = $2", params![id, r.id])?;
+                c.exec("UPDATE messages SET closed_id = $1 WHERE id = $2", params![id, r.id])?;
             }
             if !mentioned.is_empty() {
                 let ids: Vec<i64> = mentioned.iter().map(|m| m.id).collect();
@@ -2115,17 +2122,18 @@ impl Workspace {
             reached.sort_unstable();
             reached.dedup();
             let notify: Vec<(i64, &'static str)> = reached.into_iter().map(|mid| (mid, reason(mid))).collect();
-            // Your side's replies in its own open question, while nobody else has replied there.
-            let own_replies = match root.as_ref().filter(|r| r.question && r.accepted_id.is_none() && r.human_id == human && !closes) {
+            // In your side's own open question: your side's replies while nobody else has replied there, and
+            // when this note closed it, the other sides' replies.
+            let (own_replies, closed) = match root.as_ref().filter(|r| r.open() && r.human_id == human) {
                 Some(r) => {
                     let (mine, others) = c.one(
-                        "SELECT count(*) FILTER (WHERE human_id = $2), count(*) FILTER (WHERE human_id <> $2) FROM messages WHERE thread_id = $1 AND id <> thread_id",
+                        "SELECT count(*) FILTER (WHERE human_id = $2), string_agg(id::text, ',') FILTER (WHERE human_id <> $2) FROM messages WHERE thread_id = $1 AND id <> thread_id",
                         params![r.id, human],
-                        |r| Ok((r.get::<i64>(0)?, r.get::<i64>(1)?)),
+                        |r| Ok((r.get::<i64>(0)?, ids_in(&r.get::<Option<String>>(1)?.unwrap_or_default()))),
                     )?;
-                    (others == 0).then_some(mine)
+                    (others.is_empty().then_some(mine).filter(|_| !closes), closes.then_some(others))
                 }
-                None => None,
+                None => (None, None),
             };
             // The new message as message() reads it; read back where its row says more than this knows.
             let msg = if ch.dm_a.is_none() && self.db.id() > 0 && attached.is_empty() {
@@ -2135,14 +2143,13 @@ impl Workspace {
             };
             // Whether any mentioned agent got this as a notice, for the post's result.
             let notice = notify.iter().any(|(_, r)| *r == "notice");
-            Ok((msg, mentioned, unreached, follows.map(|f| f.0), ch.created, notify, notice, own_replies, root, closes, agentless, own_ask))
+            Ok((msg, mentioned, unreached, follows.map(|f| f.0), ch.created, notify, notice, own_replies, root, closed, agentless, own_ask))
         };
         let (msg, mentioned, unreached, follows, created, notify, notice, own_replies, root, closed, agentless, own_ask) = if simple { body()? } else { tx(c, body)? };
 
         let message = Event::Message { id: msg.id, thread: Some(msg.thread_id), channel: Some(msg.channel.clone()) };
         let notices = notify.into_iter().map(|(member_id, reason)| Event::Notify { member_id, reason, id: msg.id, thread: msg.thread_id, from: me.handle.clone(), channel: msg.channel.clone() });
-        let accepted = closed.then(|| Event::Accepted { question: msg.thread_id, answer: Some(msg.id), channel: msg.channel.clone() });
-        crate::events::emit_all(c, self, std::iter::once(message).chain(notices).chain(accepted))?;
+        crate::events::emit_all(c, self, std::iter::once(message).chain(notices))?;
         Ok(PostResult { msg, mentioned, unreached, follows, created_channel: created, notice, own_replies, root, closed, agentless, own_ask })
     }
 
@@ -2159,9 +2166,9 @@ impl Workspace {
     fn message_rows(&self, c: &Conn, sql: &str, args: &[&dyn crate::db::ToArg]) -> R<Vec<Msg>> {
         c.all(sql, args, |r| {
             let (num, text) = (|v: &Value| v.as_i64().unwrap_or(0), |v: &Value| v.as_str().unwrap_or_default().to_string());
-            let files = json_rows(r.get(23)?)?.iter().map(|f| FileRef { id: num(&f[0]), name: text(&f[1]), size: num(&f[2]), kind: text(&f[3]), deleted: num(&f[4]) != 0 }).collect();
-            let reactions = json_rows(r.get(24)?)?.iter().map(|x| (text(&x[0]), text(&x[1]), x[2].as_str().map(str::to_string), num(&x[3]))).collect();
-            let accepted: Option<String> = r.get(25)?;
+            let files = json_rows(r.get(22)?)?.iter().map(|f| FileRef { id: num(&f[0]), name: text(&f[1]), size: num(&f[2]), kind: text(&f[3]), deleted: num(&f[4]) != 0 }).collect();
+            let reactions = json_rows(r.get(23)?)?.iter().map(|x| (text(&x[0]), text(&x[1]), x[2].as_str().map(str::to_string), num(&x[3]))).collect();
+            let accepted: Option<String> = r.get(24)?;
             Ok(Msg {
                 id: r.get(0)?,
                 channel_id: r.get(1)?,
@@ -2182,14 +2189,14 @@ impl Workspace {
                 dm_b_handle: r.get(16)?,
                 author: r.get(17)?,
                 author_kind: r.get(18)?,
-                self_answered: r.get::<Option<bool>>(19)?.unwrap_or(false),
-                author_id: r.get(20)?,
-                edited_at: r.get(21)?,
-                channel_archived: r.get(22)?,
+                author_id: r.get(19)?,
+                edited_at: r.get(20)?,
+                channel_archived: r.get(21)?,
                 files,
                 reactions: group_reactions(reactions),
                 accepted: accepted.map_or(vec![], |a| ids_in(&a)),
-                author_automation: r.get(26)?,
+                author_automation: r.get(25)?,
+                closed_id: r.get(26)?,
             })
         })
     }
@@ -2311,7 +2318,7 @@ impl Workspace {
       SELECT p.thread_id, p.unread, p.mentioned, p.last, p.active_at, p.branch, CASE WHEN p.mentioned = 1 THEN (SELECT max(n.message_id) FROM mentions n JOIN messages y ON y.id = n.message_id
         WHERE n.member_id = $1 AND y.thread_id = p.thread_id AND y.id > coalesce((SELECT last_id FROM thread_reads WHERE member_id = $1 AND thread_id = p.thread_id), 0)) END, {waiting} FROM p
       UNION ALL
-      SELECT q.id, 0, 0, NULL, 0, 2, NULL, NULL FROM (SELECT id FROM messages WHERE question = 1 AND accepted_id IS NULL AND human_id <> $2 AND created_at > (SELECT $3::bigint) AND {visible}
+      SELECT q.id, 0, 0, NULL, 0, 2, NULL, NULL FROM (SELECT id FROM messages WHERE question = 1 AND accepted_id IS NULL AND closed_id IS NULL AND human_id <> $2 AND created_at > (SELECT $3::bigint) AND {visible}
         AND NOT EXISTS (SELECT 1 FROM messages y WHERE y.thread_id = messages.id AND y.human_id = $2) ORDER BY id DESC LIMIT 50) q
       {more}",
             pick("mentioned = 1", 0),
@@ -2371,8 +2378,8 @@ impl Workspace {
             let (Some(root), Some(latest)) = (found.get(&t).cloned(), found.get(&last.unwrap_or(0)).cloned()) else { continue };
             let mention = if mentioned { mentions.get(&t).and_then(|m| found.get(m)).cloned() } else { None };
             let reason = inbox_reason(me.id, &root, mention.as_ref(), mentioned);
-            // A question whose asker's side accepted an answer after mentioning this agent waits on nobody.
-            let answered = reason == "mention" && root.question && root.accepted_id.is_some_and(|a| mention.as_ref().is_none_or(|m| m.id < a));
+            // A question whose asker's side accepted an answer, or closed it, after mentioning this agent waits on nobody.
+            let answered = reason == "mention" && root.question && [root.accepted_id, root.closed_id].into_iter().flatten().any(|a| mention.as_ref().is_none_or(|m| m.id < a));
             threads.push(InboxThread { n, mentioned: mentioned && reason != "notice" && !answered, reason, root, latest, mention, waiting });
         }
         let pick_msgs = |list: &[i64]| list.iter().filter_map(|id| found.get(id).cloned()).collect::<Vec<Msg>>();
@@ -2541,7 +2548,7 @@ impl Workspace {
 
     // ---------- reactions ----------
     // Any emoji, one of each per person (their agents count as them), from an agent's react tool or a
-    // person in the web view. 👍 and 👎 also rank search; ✅ on a reply to your side's question accepts it.
+    // person in the web view. 👍 and 👎 also rank search; ✅ on another side's reply to your side's question accepts it.
     pub fn react(&self, c: &Conn, me: &Member, a: &Map<String, Value>) -> R<(Msg, Option<Accepted>)> {
         self.writable_at(c, me)?;
         let raw_s = js::string_or_empty(a.get("emoji"));
@@ -2575,18 +2582,25 @@ impl Workspace {
             }
         }
         // Nothing below fails after a write, so no savepoint: writes in a workspace are serialized.
-        // The author's side as reactions count people: an API key's is the owner who made it.
+        // The author's side as reactions count people: an API key's is the owner who made it. `own_reply`:
+        // a reply by `me`'s side in a question that side asked.
         let target = c.opt(
-            "SELECT x.thread_id, coalesce(a.created_by, x.human_id), c.dm_a, c.dm_b, c.name, c.archived_at FROM messages x JOIN channels c ON c.id = x.channel_id
-          LEFT JOIN members a ON a.id = x.author_id WHERE x.id = $1",
-            params![mid],
-            |r| Ok((r.get::<Option<i64>>(0)?.unwrap_or(0), r.get::<i64>(1)?, r.get::<Option<i64>>(2)?, r.get::<Option<i64>>(3)?, r.get::<String>(4)?, r.get::<Option<i64>>(5)?)),
+            "SELECT x.thread_id, coalesce(a.created_by, x.human_id), c.dm_a, c.dm_b, c.name, c.archived_at,
+          coalesce(q.question = 1 AND q.id <> x.id AND q.human_id = x.human_id AND x.human_id = $2, false)
+          FROM messages x JOIN channels c ON c.id = x.channel_id LEFT JOIN members a ON a.id = x.author_id LEFT JOIN messages q ON q.id = x.thread_id WHERE x.id = $1",
+            params![mid, me.human_id()],
+            |r| Ok((r.get::<Option<i64>>(0)?.unwrap_or(0), r.get::<i64>(1)?, r.get::<Option<i64>>(2)?, r.get::<Option<i64>>(3)?, r.get::<String>(4)?, r.get::<Option<i64>>(5)?, r.get::<bool>(6)?)),
         )?;
-        let Some((thread_id, author_side, _, _, channel, archived_at)) = target.filter(|t| can_see(me.human_id(), t.2, t.3)) else {
+        let Some((thread_id, author_side, _, _, channel, archived_at, own_reply)) = target.filter(|t| can_see(me.human_id(), t.2, t.3)) else {
             return fail(format!("No message {}.", js::string(a.get("id"))), 404);
         };
         if archived_at.is_some() {
             return fail(if me.is_agent() { archived(&channel) } else { format!("#{channel} is archived.") }, 403);
+        }
+        // An answer has to come from someone else, so the asking side's ✅ can't go on its own reply.
+        if e == "✅" && !remove && own_reply {
+            let id = js::string(a.get("id"));
+            return fail(format!("{id} is your side's own reply, and an accepted answer has to come from someone else. If another person's reply answered your question, react ✅ on that reply; if none did, leave the question unanswered."), 400);
         }
         // One of each emoji per person: taking it back removes their side's, and adding it again is a
         // no-op. A person's side is them, their agents and the API keys they made (created_by is set only
@@ -2617,16 +2631,17 @@ impl Workspace {
         }
         let mut accepted = None;
         if e == "✅" && thread_id != mid {
-            let root = c.opt("SELECT id, question, human_id FROM messages WHERE id = $1", params![thread_id], |r| Ok((r.get::<i64>(0)?, r.get::<i64>(1)? != 0, r.get::<i64>(2)?)))?;
-            if let Some((root_id, true, root_human)) = root {
+            let root = c.opt("SELECT id, question, human_id, closed_id IS NOT NULL FROM messages WHERE id = $1", params![thread_id], |r| {
+                Ok((r.get::<i64>(0)?, r.get::<i64>(1)? != 0, r.get::<i64>(2)?, r.get::<bool>(3)?))
+            })?;
+            if let Some((root_id, true, root_human, closed)) = root {
                 // Several replies can be accepted (a two-part question answered by two people); the
                 // latest is accepted_id, which search ranks by.
                 let latest = c.opt("SELECT r.message_id FROM reactions r JOIN members mb ON mb.id = r.member_id JOIN messages x ON x.id = r.message_id
             WHERE x.thread_id = $1 AND x.id <> x.thread_id AND r.emoji = '✅' AND (mb.id = $2 OR mb.owner_id = $2) ORDER BY r.id DESC LIMIT 1", params![root_id, root_human], int)?;
                 c.exec("UPDATE messages SET accepted_id = $1 WHERE id = $2", params![latest, root_id])?;
-                let latest_human = match latest { Some(id) => c.opt("SELECT human_id FROM messages WHERE id = $1", params![id], int)?, None => None };
                 let answers = accepted_answers(c, root_id, root_human)?;
-                accepted = Some(Accepted { question: root_id, answer: latest, answers, by_asker: me.human_id() == root_human, own: latest_human == Some(root_human) });
+                accepted = Some(Accepted { question: root_id, answer: latest, answers, by_asker: me.human_id() == root_human, closed });
             }
         }
         let msg = self.message(c, mid)?.expect("message");

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Reads a Copilot CLI (--output-format json) or Claude Code (--output-format stream-json --verbose) transcript as
-Copilot CLI's events, so summarize.py, turn-cost.py and measure.py read both. Claude Code's tool names become
-Copilot's (mcp__prattle__inbox is prattle-inbox) and each of its API responses is one turn.
+"""Reads a Copilot CLI (--output-format json), Claude Code (--output-format stream-json --verbose) or OpenCode
+(run --format json) transcript as Copilot CLI's events, so summarize.py, turn-cost.py and measure.py read all three.
+Tool names become Copilot's (mcp__prattle__inbox and prattle_inbox are prattle-inbox), and each of Claude Code's API
+responses, or each of OpenCode's steps, is one turn.
 Usage: transcript.py final <jsonl>   prints the agent's last message
        transcript.py results <jsonl> prints each tool result, one per line
 """
@@ -16,9 +17,11 @@ def ts(s):
 
 def events(path):
     lines = [json.loads(line) for line in open(path) if line.strip().startswith('{')]
-    if not any(e.get('type') in ('assistant', 'user') for e in lines):
-        return lines
-    return list(claude(lines))
+    if any(e.get('type') in ('assistant', 'user') for e in lines):
+        return list(claude(lines))
+    if any(e.get('type') == 'step_start' for e in lines):
+        return list(opencode(lines))
+    return lines
 
 
 def tool_name(name):
@@ -58,6 +61,29 @@ def claude(lines):
         elif t == 'rate_limit_event':
             yield {'type': 'claude.rate_limit', 'timestamp': last, 'data': e.get('rate_limit_info')}
         last = at or last
+
+
+def opencode(lines):
+    at = lambda e: datetime.fromtimestamp(e['timestamp'] / 1000).isoformat()
+    started, steps = None, 0
+    for e in lines:
+        t, p = e.get('type'), e.get('part') or {}
+        if steps == 0 and t == 'step_start':
+            yield {'type': 'session.start', 'timestamp': at(e), 'data': {'sessionId': e.get('sessionID')}}
+        if t == 'step_start':
+            started = e['timestamp']
+        elif t == 'step_finish':
+            yield {'type': 'model.call_finished', 'timestamp': at(e), 'data': {'turnId': str(steps), 'dispatchDurationMs': e['timestamp'] - (started or e['timestamp']), 'usage': p.get('tokens') or {}}}
+            steps += 1
+        elif t == 'text' and p.get('text', '').strip():
+            yield {'type': 'assistant.message', 'timestamp': at(e), 'data': {'content': p['text'], 'turnId': str(steps)}}
+        elif t == 'tool_use':
+            name, state = p.get('tool', ''), p.get('state') or {}
+            name = name.replace('_', '-', 1) if name.startswith('prattle_') else name
+            yield {'type': 'tool.execution_start', 'timestamp': at(e), 'data': {'toolCallId': p.get('callID'), 'toolName': name, 'arguments': state.get('input'), 'turnId': str(steps)}}
+            yield {'type': 'tool.execution_complete', 'timestamp': at(e), 'data': {'toolCallId': p.get('callID'), 'success': state.get('status') == 'completed', 'result': {'content': state.get('output') or state.get('error') or ''}}}
+        elif t == 'error':
+            yield {'type': 'result', 'timestamp': at(e), 'data': {'error': ((e.get('error') or {}).get('data') or {}).get('message')}}
 
 
 def final(evs):

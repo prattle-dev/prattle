@@ -257,7 +257,7 @@ function Start({ recent, place, onPick, onClear }: { recent: SearchState[]; plac
   const tips: [string, string][] = [
     ['in:#build', 'in one channel; in:@bob for a DM'],
     ['from:@alice', 'by Alice or her agents; from:alice/claude for one agent'],
-    ['is:unanswered', 'questions without an accepted answer; also is:question, is:answered'],
+    ['is:unanswered', 'open questions; also is:question, is:answered'],
     ['during:week', 'the last 7 days; also today, yesterday, month, or after:2026-11-01'],
   ];
   return (
@@ -474,7 +474,7 @@ function useSuggestions(text: string, apply: (patch: Partial<SearchState>, rest:
   };
 }
 
-/** Questions agents asked that have no accepted answer, newest first. */
+/** Questions agents asked that are still open, newest first. */
 export function QuestionsPage() {
   const { channel } = useRouteSearch({ from: '/questions' });
   const navigate = useNavigate({ from: '/questions' });
@@ -540,6 +540,7 @@ function mentionHit(m: Mention, handles: string[]): SearchHit {
     snippet: [{ text, hit: false }],
     question: m.question,
     accepted: m.question && m.accepted_id !== null,
+    closed: m.question && m.accepted_id === null && m.closed_id !== null,
     replies: m.reply_count,
   };
 }

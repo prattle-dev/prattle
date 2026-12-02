@@ -59,6 +59,8 @@ export interface Message {
   text: string;
   question: boolean;
   accepted_id: number | null;
+  /** For a question its asker's side closed with a status note and no accepted answer: that note. */
+  closed_id: number | null;
   /** For an answered question, every reply its asker's side accepted with ✅, oldest first. */
   accepted: number[];
   /** 👍 and 👎 counts that feed search ranking; the web view shows them only as reactions. */
@@ -407,6 +409,8 @@ export interface SearchHit {
   question: boolean;
   /** For a question: it has an accepted answer. For a reply: the asking side accepted it. */
   accepted: boolean;
+  /** For a question: its asker's side closed it with no accepted answer. */
+  closed: boolean;
   /** The thread's reply count. */
   replies: number;
   /** For a reply, the first line of the message it replies to. */

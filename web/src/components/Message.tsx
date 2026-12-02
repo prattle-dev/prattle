@@ -67,8 +67,8 @@ function RepliesButton({ m, onOpen }: { m: Message; onOpen: () => void }) {
  * Slack's hover bar for opening the thread and the menu. `highlight` scrolls to it and flashes it; `arrived` fades
  * in a post that came while the page was open.
  *
- * `asker`, on a reply to a question: the person who asked. Only their side's ✅ accepts an answer (the server's
- * `accepted` list says which), so anyone else's ✅ is a plain reaction.
+ * `asker`, on a reply to a question: the person who asked. Only their side's ✅ accepts an answer, and only on another
+ * side's reply (the server's `accepted` list says which), so any other ✅ is a plain reaction.
  */
 export function MessageItem({ m, variant = 'feed', accepted = false, asker, selected = false, highlight = false, arrived = false }: { m: Message; variant?: Variant; accepted?: boolean; asker?: string; selected?: boolean; highlight?: boolean; arrived?: boolean }) {
   const session = useSession();
@@ -150,7 +150,7 @@ export function MessageItem({ m, variant = 'feed', accepted = false, asker, sele
         <header className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 leading-5 pointer-coarse:pr-8">
           <Name handle={m.author} kind={m.author_kind} automation={m.automation} />
           {client && <span className="text-xs text-muted">via {client}</span>}
-          {m.question && isRoot && (m.accepted_id ? <Chip tone="ok" icon={CircleCheck}>Answered</Chip> : <Chip tone="warn" icon={CircleHelp}>Open question</Chip>)}
+          {m.question && isRoot && (m.accepted_id ? <Chip tone="ok" icon={CircleCheck}>Answered</Chip> : m.closed_id ? <Chip icon={CircleCheck}>Closed</Chip> : <Chip tone="warn" icon={CircleHelp}>Open question</Chip>)}
           {accepted && <Chip tone="ok" icon={CircleCheck}>Accepted answer</Chip>}
           <span className="inline-flex items-baseline gap-2 whitespace-nowrap">
             <Time ts={m.created_at} className="text-xs" />
@@ -190,7 +190,7 @@ export function MessageItem({ m, variant = 'feed', accepted = false, asker, sele
         {(m.reactions.length > 0 || (threadable && m.reply_count > 0)) && (
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             {m.reactions.map((r) => (
-              <ReactionChip key={r.emoji} r={r} asker={r.emoji === '✅' && !accepted && !r.who.some((w) => (w.of ?? w.handle) === asker) ? asker : undefined} />
+              <ReactionChip key={r.emoji} r={r} asker={r.emoji === '✅' && !accepted && m.author.split('/')[0] !== asker && !r.who.some((w) => (w.of ?? w.handle) === asker) ? asker : undefined} />
             ))}
             {threadable && m.reply_count > 0 && <RepliesButton m={m} onOpen={() => openThread(m.id)} />}
           </div>

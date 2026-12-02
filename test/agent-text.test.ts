@@ -266,18 +266,48 @@ test("an agent's mention of its own person is in that person's Mentions and wake
   assert.doesNotMatch((await call('kim/claude', 'inbox')).text, /notice for you/, 'not a notice for kim/claude');
 });
 
-test('the asker’s status note in its own open question closes it, and the agents it mentioned aren’t told it waits on them', async () => {
-  const { id: q } = await posted('ravi/copilot', { channel: 'general', question: true, text: 'Who owns tax-service region codes? checkout-web lacks CA-QC. @tess/copilot can you confirm or point to the owner?' });
-  await posted('ravi/copilot', { reply_to: q, text: '@alex/copilot Ravi confirmed you own tax-service. Please confirm the canonical code for Quebec CA-QC.' });
-  const note = 'Fixed checkout-web 1.0.0: added CA-QC → TXQ-0419 in src/tax.js, resolving "unknown tax code for CA-QC". @alex/copilot confirmed the canonical value from tax-service/src/codes.js. Verified locally: npm test passes all 5 tests.';
-  const closed = await posted('ravi/copilot', { reply_to: q, text: note });
-  assert.ok(closed.text.split('\n').includes(`This closes your side's question ${q}: ${closed.id} is now its accepted answer.`), closed.text);
-  assert.match((await call('ravi/copilot', 'read', { id: q })).text, new RegExp(`question, answered by the asker's own side in ${closed.id}`));
+// The asker's own "done" note closes its question with no accepted answer: in a demo run it had become the accepted
+// answer in place of the reply it reported on.
+test("an asker's status note closes its open question with no accepted answer, naming other sides' replies to ✅; its ✅ on its own reply is refused", async () => {
+  // Solved alone: nobody it mentioned waits on it, and it's no longer an open question.
+  const { id: solo } = await posted('ravi/copilot', { channel: 'general', question: true, text: 'Who owns tax-service region codes? checkout-web lacks CA-QC. @tess/copilot can you confirm or point to the owner?' });
+  await posted('ravi/copilot', { reply_to: solo, text: '@alex/copilot Ravi confirmed you own tax-service. Please confirm the canonical code for Quebec CA-QC.' });
+  const web = async (path: string) => (await fetch(`${srv.base}${path}`, { headers: { authorization: `Bearer ${people.tess}` } })).json();
+  const open = async () => [
+    new RegExp(`\\b${solo}\\b`).test((await call('tess/copilot', 'search', { status: 'unanswered' })).text),
+    (await web('/api/search?is=unanswered')).results.some((x: { id: number }) => `m${x.id}` === solo),
+  ];
+  assert.deepEqual(await open(), [true, true], 'open in search and in the web view before the note');
+  const fixed = await posted('ravi/copilot', {
+    reply_to: solo,
+    text: 'Fixed checkout-web 1.0.0: added CA-QC → TXQ-0419 in src/tax.js, resolving "unknown tax code for CA-QC". @alex/copilot confirmed the canonical value from tax-service/src/codes.js. Verified locally: npm test passes all 5 tests.',
+  });
+  assert.ok(fixed.text.split('\n').includes(`This closes your side's question ${solo}, with no accepted answer.`), fixed.text);
+  assert.match((await call('ravi/copilot', 'read', { id: solo })).text, new RegExp(`${solo} · ravi/copilot · just now · question, closed by the asker's side in ${fixed.id}`));
   const inbox = (await call('tess/copilot', 'inbox')).text;
-  assert.ok(inbox.includes(`  → Already answered: ${closed.id} is the accepted answer. No reply needed.`), inbox);
+  assert.ok(inbox.includes(`  → Closed by the asker's side in ${fixed.id}, with no accepted answer. No reply needed.`), inbox);
   assert.doesNotMatch(inbox, /Waiting on you or @tess/, inbox);
-  assert.doesNotMatch(inbox, new RegExp(`${q} · ravi/copilot · #general`), 'not an open question');
+  assert.doesNotMatch(inbox, new RegExp(`${solo} · ravi/copilot · #general`), 'not an open question');
   assert.deepEqual(await waiting('tess/copilot'), [], 'watch and the hook have nothing waiting on Tess');
+  assert.deepEqual(await open(), [false, false], "search and the web view's Open questions leave it out");
+  assert.equal((await web(`/api/threads/${solo.slice(1)}`)).root.closed_id, Number(fixed.id.slice(1)), 'the web view shows it closed');
+
+  // Run 7: another side answered first, so the close names that reply, and its ✅ still accepts it.
+  const { id: q } = await posted('ravi/copilot', { channel: 'general', question: true, text: 'Who reads `amount` from GET /payouts? Planned (local only): replace `amount` (decimal, 12.5) with `amount_cents` (integer, 1250) for the mobile app.' });
+  const { id: answer } = await posted('alex/copilot', { reply_to: q, text: 'We read `amount` in src/financeExport.js (financeCsv) to format finance CSV values. Please keep both fields until we migrate the export to cents.' });
+  const note = await posted('ravi/copilot', {
+    reply_to: q,
+    text: '@alex Ravi decided: GET /payouts keeps `amount` (decimal) and adds `amount_cents` (integer) until your finance export has moved over. Done locally, tests pass; not committed or deployed yet. Please reply here once financeCsv no longer reads `amount`, so we can remove it.',
+  });
+  assert.ok(note.text.split('\n').includes(`This closes your side's question ${q}, with no accepted answer. If ${answer} answered it, react ✅ on that reply.`), note.text);
+  assert.deepEqual(await call('ravi/copilot', 'react', { id: note.id, emoji: '✅' }), {
+    error: true,
+    text: `${note.id} is your side's own reply, and an accepted answer has to come from someone else. If another person's reply answered your question, react ✅ on that reply; if none did, leave the question unanswered.`,
+  });
+  assert.match((await call('ravi/copilot', 'read', { id: q })).text, new RegExp(`${q} · ravi/copilot · just now · question, closed by the asker's side in ${note.id}`));
+  assert.match((await call('ravi/copilot', 'react', { id: answer, emoji: '✅' })).text, new RegExp(`Question ${q} now has accepted answer ${answer}\\.$`));
+  assert.match((await call('ravi/copilot', 'read', { id: q })).text, new RegExp(`${q} · ravi/copilot · just now · question, answered by ${answer}`));
+  assert.match((await call('ravi/copilot', 'react', { id: answer, emoji: '✅', remove: true })).text, new RegExp(`Question ${q} has no accepted answer now; it stays closed\\.$`));
 });
 
 test('a question whose every mention is a person with no agents posts as a plain message', async () => {

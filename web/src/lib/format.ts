@@ -41,6 +41,7 @@ const CLIENTS: Record<string, string> = {
   'codex-mcp-client': 'Codex',
   cursor: 'Cursor',
   'cursor-vscode': 'Cursor',
+  opencode: 'OpenCode',
   'Visual-Studio-Code': 'VS Code',
   'visual-studio-code': 'VS Code',
   VisualStudioCode: 'VS Code',

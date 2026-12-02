@@ -155,7 +155,7 @@ impl Workspace {
             let sql = format!(
                 "SELECT id, accepted_id, {BETTER} AS better FROM messages WHERE question = 1 AND {live} AND {}
         {scope} AND {visible} ORDER BY {} id DESC LIMIT $1",
-                if status == "unanswered" { format!("accepted_id IS NULL AND NOT {REPLIED}") } else { "accepted_id IS NOT NULL".into() },
+                if status == "unanswered" { format!("accepted_id IS NULL AND closed_id IS NULL AND NOT {REPLIED}") } else { "accepted_id IS NOT NULL".into() },
                 if status == "answered" { "(up - down) DESC," } else { "" },
                 live = live(""),
                 visible = visible_to("$2", None)
@@ -408,15 +408,14 @@ impl Workspace {
                 match rows.get(&m.thread_id) { Some(r) => r, None => continue }
             };
             let in_scope = ch.as_ref().is_none_or(|ch| root.channel_id == ch.id) && from.is_none_or(|(col, id)| id == if col == "human_id" { m.human_id } else { m.author_id });
-            let status_ok = match status { Some("unanswered") => root.question && root.accepted_id.is_none() && !root.replied, Some(_) => root.accepted_id.is_some(), None => true };
+            let status_ok = match status { Some("unanswered") => root.question && root.accepted_id.is_none() && root.closed_id.is_none() && !root.replied, Some(_) => root.accepted_id.is_some(), None => true };
             if !(in_scope && status_ok) {
                 continue;
             }
             let votes = (m.up - m.down).max(0) + (root.up - root.down).max(0);
             // Age counts from the latest 👍 or ✅ by someone else: an old answer confirmed last week is current.
             let age_days = (now - m.created_at.max(m.confirmed_at.unwrap_or(0)) as f64) / DAY as f64;
-            // An answer accepted by the asker's own side gets no boost: one human could otherwise promote anything.
-            let vouched = root.accepted_id.is_some() && root.accepted_human != Some(root.human_id) && root.better_id.is_none();
+            let vouched = root.accepted_id.is_some() && root.better_id.is_none();
             let score = bm25(*len, tf)
                 * (1.0 + 0.3 * (votes as f64).ln_1p())
                 * if vouched { 1.5 } else { 1.0 }
@@ -689,6 +688,8 @@ struct WebRow {
     question: bool,
     root_question: bool,
     root_answered: bool,
+    // Its asker's side closed it with no accepted answer.
+    root_closed: bool,
     accepted_by_asker: bool,
     replies: i64,
     root_text: String,
@@ -787,7 +788,7 @@ impl Workspace {
             };
             conds.push(format!("{root}.question = 1"));
             match is {
-                "unanswered" => conds.push(format!("{root}.accepted_id IS NULL")),
+                "unanswered" => conds.push(format!("{root}.accepted_id IS NULL AND {root}.closed_id IS NULL")),
                 "answered" => conds.push(format!("{root}.accepted_id IS NOT NULL")),
                 _ => {}
             }
@@ -921,7 +922,8 @@ impl Workspace {
         }
         let rows = c.all(
             "SELECT m.id, m.thread_id, ch.name, a.handle, a.kind, o.handle, m.created_at, m.text, m.question = 1, r.question = 1, r.accepted_id IS NOT NULL, r.reply_count,
-          EXISTS (SELECT 1 FROM reactions x JOIN members xm ON xm.id = x.member_id WHERE x.message_id = m.id AND x.emoji = '✅' AND coalesce(xm.owner_id, xm.id) = r.human_id), r.text, a.access IS NOT NULL
+          EXISTS (SELECT 1 FROM reactions x JOIN members xm ON xm.id = x.member_id WHERE x.message_id = m.id AND x.emoji = '✅' AND coalesce(xm.owner_id, xm.id) = r.human_id), r.text, a.access IS NOT NULL,
+          r.closed_id IS NOT NULL
           FROM messages m JOIN channels ch ON ch.id = m.channel_id JOIN members a ON a.id = m.author_id LEFT JOIN members o ON o.id = a.owner_id
           JOIN messages r ON r.id = m.thread_id WHERE m.id = ANY($1)",
             params![ids],
@@ -943,6 +945,7 @@ impl Workspace {
                     accepted_by_asker: r.get(12)?,
                     root_text: r.get(13)?,
                     automation: r.get(14)?,
+                    root_closed: r.get(15)?,
                 })
             },
         )?;
@@ -996,6 +999,7 @@ impl Workspace {
             .iter()
             .map(|(r, text, file)| {
                 let accepted = r.root_question && if r.id == r.thread_id { r.root_answered } else { r.accepted_by_asker };
+                let closed = r.root_question && r.id == r.thread_id && !r.root_answered && r.root_closed;
                 let snip: Vec<Value> = snippet(text, hit).into_iter().map(|(text, hit)| json!({ "text": text, "hit": hit })).collect();
                 let mut author = json!({ "handle": r.handle, "kind": r.kind, "of": r.of });
                 if r.automation {
@@ -1003,7 +1007,7 @@ impl Workspace {
                 }
                 json!({
                     "id": r.id, "thread_id": r.thread_id, "channel": r.channel, "author": author,
-                    "created_at": r.created_at, "snippet": snip, "question": r.question, "accepted": accepted, "replies": r.replies,
+                    "created_at": r.created_at, "snippet": snip, "question": r.question, "accepted": accepted, "closed": closed, "replies": r.replies,
                     "file": file.map(|(id, name)| json!({ "id": id, "name": name })),
                     "root": (r.id != r.thread_id).then(|| first_line(&r.root_text)),
                 })
@@ -1375,8 +1379,7 @@ const BETTER: &str = "(SELECT b.id FROM messages a CROSS JOIN LATERAL (SELECT x.
 // $2 is the searcher's human id and $3 whether status is unanswered.
 static SEARCH_COLS: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT id, thread_id, channel_id, human_id, text, question, accepted_id, up, down, created_at, confirmed_at,
-      CASE WHEN accepted_id IS NOT NULL THEN (SELECT y.human_id FROM messages y WHERE y.id = messages.accepted_id) END AS accepted_human, author_id,
+        "SELECT id, thread_id, channel_id, human_id, text, question, accepted_id, closed_id, up, down, created_at, confirmed_at, author_id,
       $3 AND EXISTS (SELECT 1 FROM messages y WHERE y.thread_id = messages.id AND y.id <> y.thread_id AND y.human_id = $2),
       CASE WHEN accepted_id IS NOT NULL THEN {BETTER} END AS better FROM messages"
     )
@@ -1391,11 +1394,11 @@ struct SearchRow {
     text: String,
     question: bool,
     accepted_id: Option<i64>,
+    closed_id: Option<i64>,
     up: i64,
     down: i64,
     created_at: i64,
     confirmed_at: Option<i64>,
-    accepted_human: Option<i64>,
     author_id: i64,
     replied: bool,
     better_id: Option<i64>,
@@ -1410,11 +1413,11 @@ fn search_row(r: &Row) -> R<SearchRow> {
         text: r.get(4)?,
         question: r.get::<i64>(5)? != 0,
         accepted_id: r.get(6)?,
-        up: r.get(7)?,
-        down: r.get(8)?,
-        created_at: r.get(9)?,
-        confirmed_at: r.get(10)?,
-        accepted_human: r.get(11)?,
+        closed_id: r.get(7)?,
+        up: r.get(8)?,
+        down: r.get(9)?,
+        created_at: r.get(10)?,
+        confirmed_at: r.get(11)?,
         author_id: r.get(12)?,
         replied: r.get(13)?,
         better_id: r.get(14)?,

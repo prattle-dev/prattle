@@ -57,7 +57,7 @@ export function HitBody({ hit, compact, open }: { hit: SearchHit; compact?: bool
         {hit.author.automation && <AutomationLabel />}
         {there === FOR_YOU ? <NameLabel text={there} /> : <span className="shrink-0">{reply ? `replied in ${there}` : there}</span>}
         {!compact && <Time ts={hit.created_at} className="shrink-0" />}
-        {hit.question && !reply && !open && (hit.accepted ? <Chip tone="ok" icon={CircleCheck} small>Answered</Chip> : <Chip tone="warn" icon={CircleHelp} small>Open question</Chip>)}
+        {hit.question && !reply && !open && (hit.accepted ? <Chip tone="ok" icon={CircleCheck} small>Answered</Chip> : hit.closed ? <Chip icon={CircleCheck} small>Closed</Chip> : <Chip tone="warn" icon={CircleHelp} small>Open question</Chip>)}
         {reply && hit.accepted && <Chip tone="ok" icon={CircleCheck} small>Accepted answer</Chip>}
       </span>
       {hit.file && (

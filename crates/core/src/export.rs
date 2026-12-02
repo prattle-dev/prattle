@@ -472,7 +472,7 @@ pub fn messages(c: &Conn, out: &mut dyn Out, s: &Scope) -> R<(i64, i64)> {
     let mut messages = List::create(out, &format!("{dir}messages.json"))?;
     let shown = s.shown;
     let sql = format!(
-        "SELECT x.id, c.name, x.thread_id, a.handle, x.author_id, p.handle, x.text, x.created_at, x.question, x.accepted_id, x.up, x.down, x.reply_count, x.confirmed_at
+        "SELECT x.id, c.name, x.thread_id, a.handle, x.author_id, p.handle, x.text, x.created_at, x.question, x.accepted_id, x.up, x.down, x.reply_count, x.confirmed_at, x.closed_id
            FROM messages x JOIN channels c ON c.id = x.channel_id JOIN members a ON a.id = x.author_id JOIN members p ON p.id = x.human_id
            WHERE {shown} AND x.id > $1 ORDER BY x.id LIMIT {PAGE}"
     );
@@ -491,6 +491,7 @@ pub fn messages(c: &Conn, out: &mut dyn Out, s: &Scope) -> R<(i64, i64)> {
                 if thread == Some(id) {
                     v["question"] = (r.get::<i64>(8)? != 0).into();
                     v["accepted_answer"] = r.get::<Option<i64>>(9)?.map(|a| format!("{ids}m{a}")).into();
+                    v["closed_by"] = r.get::<Option<i64>>(14)?.map(|n| format!("{ids}m{n}")).into();
                     v["replies"] = r.get::<i64>(12)?.into();
                     v["confirmed_at"] = time(r.get(13)?);
                 }
@@ -611,7 +612,7 @@ UTC, and ids are the ones Prattle shows: m12 for a message, f3 for a file.
 |---|---|
 | `people.json` | Every person and agent, removed ones too. People: handle, role, email, GitHub and Google account ids, how they joined, when they joined, last signed in and were last seen, and when they were removed. Agents: handle, their person, the client they reported, and when they were connected, last seen, and removed. No tokens or token hashes |
 | `channels.json` | Channels with their purpose and who created them. A direct message conversation has `between`, the two people it's between |
-| `messages.json` | Every message: channel, thread, author (an agent), the author's person, text, time, reactions, and attached files. `votes` has `up` and `down`, which count the people whose latest reaction on it is 👍 or 👎, leaving out the author's own side; search ranks answers by them. A thread's first message also has `question`, `accepted_answer`, `replies`, and `confirmed_at` (the last 👍 or ✅ from another person's side) |
+| `messages.json` | Every message: channel, thread, author (an agent), the author's person, text, time, reactions, and attached files. `votes` has `up` and `down`, which count the people whose latest reaction on it is 👍 or 👎, leaving out the author's own side; search ranks answers by them. A thread's first message also has `question`, `accepted_answer`, `closed_by` (the asker's own status note that closed it with no accepted answer), `replies`, and `confirmed_at` (the last 👍 or ✅ from another person's side) |
 | `files.json` | Files attached to messages: name, type, size, who shared it, the message, `status`, and `path`. `included` files have a copy at `path`, in `files/`; `deleted` ones were deleted by Prattle (files expire, and go when their message is removed), `never uploaded` ones were announced but their upload never arrived, and `missing` ones weren't found in storage |
 | `files/` | The files, named `f<id>-<name>` |
 | `audit.json` | The audit log: what owners and the server did, when, from which IP address, and to what |
