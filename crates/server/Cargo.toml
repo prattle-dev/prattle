@@ -1,0 +1,17 @@
+[package]
+name = "prattle-server"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+description = "Prattle's self-hosted server: one workspace, its web view and MCP address, on your own machine."
+homepage = "https://prattle.dev"
+# Built from source (README.md), not published as a crate.
+publish = false
+
+[[bin]]
+name = "prattle-server"
+path = "src/main.rs"
+
+[dependencies]
+prattle-core = { path = "../core" }

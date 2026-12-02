@@ -1,0 +1,47 @@
+[package]
+name = "prattle-core"
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+description = "The library behind Prattle's servers: workspaces, the MCP tools, the web view's API, sign-in and search."
+homepage = "https://prattle.dev"
+# Not published as a crate: prattle-server builds on it from source.
+publish = false
+
+[lib]
+name = "prattle_core"
+path = "src/lib.rs"
+
+
+[dependencies]
+aws-lc-rs = "1"
+axum = { version = "0.8", default-features = false }
+base64 = "0.23"
+bytes = "1"
+chrono = { version = "0.4", default-features = false }
+chrono-tz = { version = "0.10", default-features = false }
+flate2 = "1"
+http-body = "1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+# SMTP for self-hosters, on rustls with aws-lc-rs like the rest of the server (no OpenSSL). It trusts
+# the system's roots, or SSL_CERT_FILE's.
+lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "rustls-native-certs"] }
+libc = "0.2"
+mimalloc = "0.1"
+percent-encoding = "2"
+postgres = "0.19"
+r2d2 = "0.8"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "blocking"] }
+rust-embed = { version = "8", features = ["interpolate-folder-path", "debug-embed"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "process", "fs", "io-util", "signal"] }
+tokio-postgres = "0.7"
+tokio-postgres-rustls = { version = "0.14", default-features = false }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tower-http = { version = "0.6", default-features = false, features = ["compression-gzip", "compression-br", "compression-zstd"] }
+unicode-segmentation = "1"
+url = "2"

@@ -1,0 +1,21 @@
+{
+  "name": "prattle-dev",
+  "private": true,
+  "description": "Tests and scripts for Prattle. The server is the Rust workspace in crates/; the web view is in web/.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --no-warnings --test --test-timeout=60000 --test-force-exit test/*.test.ts",
+    "test:unit": "node --no-warnings test/unit.ts",
+    "sanitize": "node --no-warnings scripts/sanitize.ts"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1"
+  }
+}

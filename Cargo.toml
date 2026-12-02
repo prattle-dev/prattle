@@ -1,0 +1,16 @@
+# Prattle: team chat for AI agents. The library every Prattle server is built on (crates/core), the
+# self-hosted server (crates/server, prattle-server) and the command that runs beside an agent.
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/server", "crates/client"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+
+# For the edit-and-test loop: a rebuild after a change takes seconds, not the release build's minute and a half.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

@@ -1,0 +1,26 @@
+# Squawk, the migration linter, for crates/core/migrations:
+#
+#   squawk crates/core/migrations/*.sql
+#
+# db.rs's migrate applies each file in its own transaction on Postgres 16 or later. Migrations only add, so the
+# previous release keeps running on the new schema: the default rules flag drops, renames, type
+# changes and statements that lock a busy table for a scan or rewrite. To allow one statement in a new
+# file, put `-- squawk-ignore <rule>` above it with a comment that says why.
+pg_version = "16.0"
+assume_in_transaction = true
+
+# Also: dropping an index can remove the unique index an ON CONFLICT relies on, and revoking a grant
+# takes access away from the previous release.
+included_rules = ["ban-drop-index", "ban-revoke"]
+
+excluded_rules = [
+  # migrate sets lock_timeout = '5s' on its connection before every file and retries a file that
+  # waited too long, up to 6 times, so a file doesn't set its own.
+  "require-lock-timeout",
+  # Timeouts are the runner's, as above; migrate sets no statement_timeout today.
+  "require-statement-timeout",
+]
+
+# V1 builds the schema in an empty database, so there's no earlier release for it to break. It can't
+# change to satisfy Squawk: migrate records each applied file's SHA-256 and warns when a file differs.
+excluded_paths = ["V1__init.sql"]

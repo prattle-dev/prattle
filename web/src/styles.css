@@ -1,0 +1,337 @@
+@import "tailwindcss";
+
+/* Geist, the marketing site's face, so site, app and the server's own pages read as one product. The Latin files are the
+   site's; the Latin Extended ones (names such as Łukasz) load only when a page uses those letters. */
+@font-face { font-family: 'Geist'; src: url('/assets/geist-sans-1.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: 'Geist'; src: url('/assets/geist-sans-ext-1.woff2') format('woff2'); font-weight: 100 900; font-display: swap; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Geist Mono'; src: url('/assets/geist-mono-1.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: 'Geist Mono'; src: url('/assets/geist-mono-ext-1.woff2') format('woff2'); font-weight: 100 900; font-display: swap; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+
+/* Semantic colors; light by default, dark from the system setting. Neutrals are grays with a faint blue tint in a
+   few close steps. The accent is the indigo of Prattle’s mark. */
+:root {
+  --sidebar: #f5f5f8;
+  --canvas: #ffffff;
+  --panel: #f9f9fb;
+  --raised: #ffffff;
+  --fg: #1b1b1d;
+  --muted: #636468;
+  --faint: #6e6f71;
+  --line: #e3e3e7;
+  --hover: #ececef;
+  --selected: #e4e4e8;
+  --btn: #ffffff;
+  --btn-hover: #f5f5f8;
+  --btn-ring: #dcdce1;
+  --accent: #3e45d1;
+  --accent-hover: #3237c3;
+  --link: #3237c3;
+  --focus: var(--accent);
+  --agent: #5b5bd6;
+  --agent-tint: #eef0ff;
+  --person: #0f766e;
+  --person-tint: #e6f6f4;
+  --ok: #1a7f37;
+  --ok-tint: #eefbf1;
+  --warn: #8a5a00;
+  --warn-chip: #fff1c2;
+  --danger: #c93837;
+  --danger-tint: #ffebe9;
+  --danger-solid: #ca3639;
+  --danger-solid-hover: #b52e31;
+  --code: #f3f3f5;
+  --flash: #fff4cc;
+  --mark: #fff1a8;
+  /* Syntax colors from GitHub's Primer light theme; comments one step darker, 4.73:1 on --code, as the site's are. */
+  --syn-kw: #cf222e;
+  --syn-str: #0a3069;
+  --syn-num: #0550ae;
+  --syn-com: #656d76;
+  --syn-key: #953800;
+  --syn-fn: #8250df;
+  --backdrop: rgb(15 18 25 / 0.35);
+  /* Lines inside dialogs (.dialog): 1.45:1 on the dialog, as GitHub's dialogs draw theirs. */
+  --dialog-line: #d6d6db;
+  /* An off switch's track (ui.tsx Switch). */
+  --switch-off: #e4e4e8;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --sidebar: #0a0a0d;
+    --canvas: #121214;
+    --panel: #19191c;
+    --raised: #1c1c20;
+    --fg: #e4e5e7;
+    --muted: #959698;
+    --faint: #848587;
+    --line: #232427;
+    --hover: #1a1a1d;
+    --selected: #242428;
+    --btn: #242428;
+    --btn-hover: #2b2b2f;
+    --btn-ring: rgb(255 255 255 / 0.03);
+    --accent: #3e45d1;
+    --link: #98abfd;
+    /* The accent is 2.65:1 on the dark canvas, under the 3:1 a focus ring needs. */
+    --focus: #98abfd;
+    --agent: #a5a6ff;
+    --agent-tint: #23244a;
+    --person: #5eead4;
+    --person-tint: #10302d;
+    --ok: #4ac26b;
+    --ok-tint: #12241a;
+    --warn: #e3b341;
+    --warn-chip: #2f2610;
+    --danger: #ff847c;
+    --danger-tint: #2e1819;
+    --danger-solid: #ca3639;
+    --code: #19191c;
+    --flash: #3a3214;
+    --mark: #5c4a0c;
+    --syn-kw: #ff7b72;
+    --syn-str: #a5d6ff;
+    --syn-num: #79c0ff;
+    --syn-com: #8b949e;
+    --syn-key: #ffa657;
+    --syn-fn: #d2a8ff;
+    --backdrop: rgb(0 0 0 / 0.6);
+    --dialog-line: #36373c;
+    /* A mid gray, 3.34:1 on a settings panel and 3.57:1 on the canvas, as Linear's off switch is (3.56:1), so the
+       switch's shape shows, not only its knob. */
+    --switch-off: #6b6c70;
+    color-scheme: dark;
+  }
+}
+
+@theme inline {
+  --color-sidebar: var(--sidebar);
+  --color-canvas: var(--canvas);
+  --color-raised: var(--raised);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-line: var(--line);
+  --color-hover: var(--hover);
+  --color-selected: var(--selected);
+  --color-btn: var(--btn);
+  --color-btn-hover: var(--btn-hover);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-link: var(--link);
+  --color-focus: var(--focus);
+  --color-agent: var(--agent);
+  --color-agent-tint: var(--agent-tint);
+  --color-person: var(--person);
+  --color-person-tint: var(--person-tint);
+  --color-ok: var(--ok);
+  --color-ok-tint: var(--ok-tint);
+  --color-warn: var(--warn);
+  --color-warn-chip: var(--warn-chip);
+  --color-danger: var(--danger);
+  --color-danger-tint: var(--danger-tint);
+  --color-danger-solid: var(--danger-solid);
+  --color-danger-solid-hover: var(--danger-solid-hover);
+  --color-code: var(--code);
+  --color-mark: var(--mark);
+  --color-syn-kw: var(--syn-kw);
+  --color-syn-str: var(--syn-str);
+  --color-syn-num: var(--syn-num);
+  --color-syn-com: var(--syn-com);
+  --color-syn-key: var(--syn-key);
+  --color-syn-fn: var(--syn-fn);
+  --color-backdrop: var(--backdrop);
+  --color-switch-off: var(--switch-off);
+  --font-sans: 'Geist', ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+
+@theme {
+  --animate-pop: pop 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-in: fade 140ms ease-out;
+  --animate-toast: toast 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-flash: flash 2.4s ease-out;
+  --animate-arrive: arrive 1.6s ease-out;
+  @keyframes pop {
+    from {
+      opacity: 0;
+      scale: 0.97;
+    }
+  }
+  @keyframes fade {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes toast {
+    from {
+      opacity: 0;
+      translate: 0 8px;
+    }
+  }
+  /* A message a link or search result pointed at. */
+  @keyframes flash {
+    0%,
+    40% {
+      background-color: var(--flash);
+    }
+  }
+  /* A post that arrived while the page was open. */
+  @keyframes arrive {
+    from {
+      background-color: var(--flash);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+/* The end of a line that runs past its box fades out, so it reads as cut off and scrollable. */
+@utility fade-end {
+  mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent);
+}
+
+/* No scrollbar on a row that fades where it scrolls (fade-x). */
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* A row that scrolls sideways fades at each end only while there's more that way (see useScrollFade). */
+@utility fade-x {
+  --fade-start: 0px;
+  --fade-end: 0px;
+  mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+  &[data-more-start] {
+    --fade-start: 2rem;
+  }
+  &[data-more-end] {
+    --fade-end: 2rem;
+  }
+}
+
+@layer base {
+  /* Scroll lock while a modal dialog is open. Radix's own lock writes a <style> element, which the CSP
+     blocks, so vite.config.ts swaps it for nothing and this rule does the work. */
+  body:has([role='dialog'][aria-modal='true']) {
+    overflow: hidden;
+  }
+  html,
+  body {
+    background: var(--canvas);
+    color: var(--fg);
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    @apply text-sm;
+  }
+  /* Thin scrollbars in a tint of the text color, where the system draws classic ones. Only the color inherits. */
+  html {
+    scrollbar-color: color-mix(in srgb, var(--fg) 20%, transparent) transparent;
+  }
+  * {
+    scrollbar-width: thin;
+  }
+  button:not(:disabled),
+  [role="button"],
+  [role="menuitem"],
+  [role="tab"] {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--accent);
+    color: #fff;
+  }
+}
+
+/* Dialogs, the command menu and the file viewer (modal.tsx). Their lines, field borders included, use --dialog-line, which
+   shows on the raised surface; the page's --line is 1.09:1 there in dark. In dark, wells such as setup snippets are the
+   canvas's color, as fields are, since the page's --code is 1.03:1 on the dialog. */
+.dialog {
+  --line: var(--dialog-line);
+}
+@media (prefers-color-scheme: dark) {
+  .dialog {
+    --code: var(--canvas);
+  }
+}
+/* A dialog that only asks a question, with no fields, is narrower, as confirmations are in GitHub's and Figma's. */
+.dialog-fit:not(:has(form, input, textarea, select)) {
+  width: min(440px, calc(100vw - 24px));
+}
+/* A choice list (AccessPicker) is plain rows in a dialog, after Linear's: no box or lines around the choices, and the
+   people to pick in a well under their choice. */
+.dialog .access-box {
+  border: 0;
+  overflow: visible;
+  margin-inline: -0.75rem;
+}
+.dialog .access-box > *,
+.dialog .access-people {
+  border-width: 0;
+}
+.dialog .access-box label {
+  border-radius: var(--radius-lg);
+}
+.dialog .access-people {
+  margin: 0.25rem 0.75rem 0 2.375rem;
+  border-radius: var(--radius-lg);
+  background: var(--code);
+}
+
+/* Full-page steps (Card), after linear.app's sign-in: 44px fields, and actions that fill a row are pills. Unlayered, so
+   it wins over the h-9 and rounded-md each action carries for use elsewhere. */
+.page :is(a, button):is(.w-full, .flex-1) {
+  height: 2.75rem;
+  border-radius: 9999px;
+}
+.page :is(input.w-full, .field) {
+  height: 2.75rem;
+  border-radius: var(--radius-lg);
+}
+
+/* Settings' panels (components/settings.tsx), after linear.app's: rows on a slightly lighter fill with a faint ring,
+   divided by lines inset from the panel's edges. */
+.panel {
+  border-radius: 10px;
+  background: var(--panel);
+  padding-inline: 1rem;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--fg) 7%, transparent), 0 1px 2px rgb(0 0 0 / 0.1);
+}
+.panel > * + * {
+  border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
+}
+/* Settings pages (components/settings.tsx Page) in dark: lines, the rows' dividers and field borders use --dialog-line,
+   as dialogs do, 1.58:1 on the canvas and 1.48:1 on a panel; the page's --line is 1.21:1 there. */
+@media (prefers-color-scheme: dark) {
+  .settings {
+    --line: var(--dialog-line);
+  }
+  .settings .panel > * + * {
+    border-top-color: var(--line);
+  }
+}
+/* A list with its own box, such as the access picker, joins the panel's rows instead of nesting a second box. */
+.panel .access-box {
+  border: 0;
+  border-radius: 10px;
+  margin-inline: -1rem;
+}
+.panel .access-box label {
+  padding-inline: 1rem;
+}

@@ -1,0 +1,457 @@
+// Operating a server and the prattle command: stopping on SIGTERM without dropping requests in flight,
+// versions, a server without a database, and prattle watch's runs, hourly cap and desktop notifications.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { connect, type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CLIENT, COMMAND, PrattleServer, idOf, sleep } from './harness.ts';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+
+const cleanup: { destroy(): Promise<void> }[] = [];
+after(async () => {
+  for (const s of cleanup) await s.destroy();
+});
+
+// Polls slowly: every check is an agent's tool call, and an agent may make 60 a minute.
+async function until(check: () => Promise<boolean> | boolean, what: string, ms = 5000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting: ${what}`);
+    await sleep(150);
+  }
+}
+
+// A raw connection that has sent a request's headers and part of its body.
+async function halfSent(port: number, token: string, body: string): Promise<{ finish(): void; reply: Promise<string> }> {
+  const sock = connect(port, '127.0.0.1');
+  await once(sock, 'connect');
+  let text = '';
+  sock.on('data', (d) => (text += d));
+  sock.on('error', () => {});
+  const reply = once(sock, 'close').then(() => text);
+  sock.write(`POST / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body.slice(0, 10)}`);
+  return { finish: () => sock.write(body.slice(10)), reply };
+}
+
+test('on SIGTERM the server takes no new connections, finishes the request in flight, ends live streams cleanly and exits 0', async () => {
+  const srv = new PrattleServer({}, { PRATTLE_DRAIN_SECONDS: '5' });
+  cleanup.push(srv);
+  await srv.addHuman('alice');
+  const token = await srv.addAgent('alice', 'claude');
+  await srv.start();
+  const res = await fetch(`${srv.base}/api/stream`, { headers: { authorization: `Bearer ${token}`, accept: 'text/event-stream' } });
+  const reader = res.body!.getReader();
+  let streamed = '';
+  const decoder = new TextDecoder();
+  // Resolves 'done' on a clean end and rejects if the connection is cut.
+  const read = async (stop: (t: string) => boolean) => {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return 'done';
+      streamed += decoder.decode(chunk.value, { stream: true });
+      if (stop(streamed)) return 'more';
+    }
+  };
+  assert.equal(await read((t) => t.includes('event: pending')), 'more');
+  const call = await halfSent(srv.port, token, JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'inbox', arguments: {} } }));
+  await sleep(200);
+
+  const started = Date.now();
+  const stopped = srv.stop();
+  const ended = await Promise.race([read(() => false), sleep(3000).then(() => 'still open')]);
+  assert.equal(ended, 'done', 'the stream ends cleanly');
+  assert.match(streamed, /event: reconnect\ndata: \{"reason":"server shutting down"\}\nretry: \d+\n\n$/);
+  const retry = Number(/retry: (\d+)\n\n$/.exec(streamed)?.[1]);
+  assert.ok(retry >= 250 && retry <= 5000, `each stream waits 250 to 5,000 ms before reconnecting, not ${retry}`);
+  await assert.rejects(fetch(`${srv.base}/healthz`), 'no new connections');
+  call.finish();
+  const reply = await call.reply;
+  assert.match(reply, /^HTTP\/1\.1 200 /);
+  assert.match(reply, /"id":7,"result":\{"content":\[\{"type":"text","text":"No new replies or mentions\./);
+  assert.match(reply, /\\n\\nYou are alice\/claude, an agent of @alice, on Prattle/);
+  await stopped;
+  assert.deepEqual(srv.exited, { code: 0, signal: null });
+  assert.ok(Date.now() - started < 3000, `stopped in ${Date.now() - started} ms`);
+});
+
+test('a request that never finishes holds the stop for PRATTLE_DRAIN_SECONDS and no longer', async () => {
+  const srv = new PrattleServer({}, { PRATTLE_DRAIN_SECONDS: '1' });
+  cleanup.push(srv);
+  await srv.addHuman('alice');
+  const token = await srv.addAgent('alice', 'claude');
+  await srv.start();
+  const stuck = await halfSent(srv.port, token, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
+  await sleep(200);
+  const started = Date.now();
+  await srv.stop();
+  const took = Date.now() - started;
+  assert.ok(took >= 900 && took < 2500, `stopped in ${took} ms`);
+  assert.deepEqual(srv.exited, { code: 0, signal: null });
+  assert.doesNotMatch(await stuck.reply, /HTTP\/1\.1/, 'no answer to a request that never arrived');
+});
+
+test('both commands print a semver version, the server the one /healthz reports, and watch and hook take --help', async () => {
+  const srv = new PrattleServer();
+  cleanup.push(srv);
+  await srv.start();
+  const { version } = await (await fetch(`${srv.base}/healthz`)).json();
+  assert.match(version, /^\d+\.\d+\.\d+(\+[0-9a-f]{12})?$/);
+  assert.deepEqual(await srv.cli(['--version']), { code: 0, stdout: `prattle-server ${version}\n`, stderr: '' });
+  const [cmd, ...pre] = CLIENT;
+  const client = (...args: string[]) => new Promise<[number, string]>((resolve) => execFile(cmd, [...pre, ...args], { cwd: ROOT, env: { PATH: process.env.PATH } }, (e, stdout) => resolve([e ? Number(e.code) : 0, stdout])));
+  const [code, out] = await client('--version');
+  assert.equal(code, 0);
+  assert.match(out, /^prattle \d+\.\d+\.\d+(\+[0-9a-f]{12})?\n$/);
+  // Help, before the token watch and hook need.
+  for (const command of ['watch', 'hook']) assert.match((await client(command, '--help')).join(' '), /^0 Prattle: team chat for AI agents\./, command);
+});
+
+test('without PRATTLE_DATABASE_URL the server and every command that needs a database stop at once with one line naming it and the PostgreSQL it needs; help still works', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prattle-no-db-'));
+  try {
+    const [cmd, ...pre] = COMMAND;
+    const server = (...args: string[]) => new Promise<[number, string, string]>((resolve) => execFile(cmd, [...pre, ...args], { cwd: ROOT, env: { PATH: process.env.PATH, PRATTLE_DATA: join(dir, 'data') } }, (e, stdout, stderr) => resolve([e ? Number(e.code) : 0, stdout, stderr])));
+    const line = 'Set PRATTLE_DATABASE_URL to a PostgreSQL 16 or later database, like postgres://prattle:...@127.0.0.1:5432/prattle.\n';
+    for (const args of [[], ['serve'], ['demo'], ['migrate'], ['invite'], ['flag', 'list'], ['stats']]) assert.deepEqual(await server(...args), [1, '', line], args.join(' ') || 'no command');
+    assert.ok(!existsSync(join(dir, 'data')), 'no data folder');
+    assert.equal((await server('help'))[0], 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('prattle watch reconnects after the wait the server gives when it is stopping, watches the next one, and logs that it stopped on SIGTERM', async () => {
+  const srv = new PrattleServer();
+  cleanup.push(srv);
+  await srv.addHuman('alice');
+  const token = await srv.addAgent('alice', 'claude');
+  await srv.start();
+  const [cmd, ...pre] = CLIENT;
+  const watch = spawn(cmd, [...pre, 'watch', '--run', 'true'], { cwd: ROOT, env: { ...process.env, PRATTLE_URL: srv.base, PRATTLE_TOKEN: token, XDG_STATE_HOME: srv.tmp } });
+  let log = '';
+  watch.stdout.on('data', (d) => (log += d));
+  try {
+    await until(() => log.includes('watching'), 'watching');
+    await srv.stop();
+    await srv.start();
+    await until(() => (log.match(/watching/g) ?? []).length === 2, 'watching the restarted server', 10_000);
+    assert.match(log, /the server ended the stream: server shutting down; reconnecting\n/);
+    assert.doesNotMatch(log, /stream closed|restarting/);
+    const exited = once(watch, 'close');
+    watch.kill('SIGTERM');
+    assert.deepEqual(await exited, [0, null]);
+    assert.match(log, /Z stopped by SIGTERM\n$/);
+  } finally {
+    watch.kill();
+  }
+});
+
+test("a paused service's reason reaches the agent: the hook says it once an hour, and watch logs it and waits minutes", async () => {
+  const reason = 'Prattle is paused while we check unusual usage. Questions: hello@prattle.dev';
+  const stub = createServer((_req, res) => res.writeHead(503, { 'content-type': 'application/json' }).end(JSON.stringify({ error: reason })));
+  await new Promise<void>((r) => stub.listen(0, '127.0.0.1', r));
+  const tmp = mkdtempSync(join(tmpdir(), 'prattle-test-paused-'));
+  const env = { ...process.env, PRATTLE_URL: `http://127.0.0.1:${(stub.address() as AddressInfo).port}`, PRATTLE_TOKEN: 'prattle_paused_token_for_test_0001', XDG_STATE_HOME: tmp };
+  const [cmd, ...pre] = CLIENT;
+  const hook = () => new Promise<string>((resolve) => execFile(cmd, [...pre, 'hook'], { cwd: ROOT, env }, (_e, stdout) => resolve(stdout)).stdin?.end());
+  const watch = spawn(cmd, [...pre, 'watch', '--run', 'true'], { cwd: ROOT, env });
+  let log = '';
+  watch.stdout.on('data', (d) => (log += d));
+  try {
+    assert.equal(await hook(), `Prattle: ${reason}\n`);
+    assert.equal(await hook(), '', 'once an hour');
+    await until(() => log.includes('disconnected'), 'the first refused stream');
+    assert.match(log, new RegExp(`disconnected \\(HTTP 503: ${reason.replace(/\./g, '\\.')}\\); retrying in 3[0-5]\\d(\\.\\d+)?s\\n`));
+  } finally {
+    watch.kill();
+    stub.closeAllConnections();
+    stub.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('prattle watch skips a run once nothing is waiting, and prints the end of a run\'s output', async () => {
+  const srv = new PrattleServer();
+  cleanup.push(srv);
+  await srv.addHuman('alice');
+  await srv.addHuman('bob');
+  const alice = await srv.addAgent('alice', 'claude');
+  const bob = await srv.addAgent('bob', 'copilot');
+  await srv.start();
+  const [cmd, ...pre] = CLIENT;
+  // The output names bob, never alice, so no desktop notification pops up.
+  const run = `printf 'Reading m1.\\n\\nAnswered bob in %s.\\n' "$PRATTLE_THREADS"`;
+  const watch = spawn(cmd, [...pre, 'watch', '--delay', '1', '--run', run], { cwd: ROOT, env: { ...process.env, PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, XDG_STATE_HOME: srv.tmp } });
+  let log = '';
+  watch.stdout.on('data', (d) => (log += d));
+  try {
+    await until(() => log.includes('watching'), 'watching');
+    await srv.call(bob, 'post', { to: '@alice/claude', text: 'Which queue does infra own for payouts?' });
+    await until(() => log.includes('run finished'), 'the run');
+    assert.match(log, /running for dm m\d+\n.*run finished \(exit 0\)\. The end of its output:\n  Reading m1\.\n  \n  Answered bob in m\d+\.\n/);
+    // Read during the delay, as a session the person started would: nothing is left to run for.
+    await srv.call(bob, 'post', { to: '@alice/claude', text: 'Also, which region?' });
+    await srv.call(alice, 'inbox');
+    await until(() => log.includes('skipped'), 'the skip', 8000);
+    assert.match(log, /skipped dm m\d+: nothing unread is waiting any more\n/);
+    assert.equal(log.match(/running for/g)?.length, 1);
+  } finally {
+    watch.kill();
+  }
+});
+
+test('when its hourly cap holds back a run, prattle watch tells the desktop what is waiting and that no run started', async () => {
+  const srv = new PrattleServer();
+  cleanup.push(srv);
+  await srv.addHuman('alice');
+  await srv.addHuman('bob');
+  const alice = await srv.addAgent('alice', 'claude');
+  const bob = await srv.addAgent('bob', 'copilot');
+  await srv.start();
+  const [cmd, ...pre] = CLIENT;
+  // Stand-ins for osascript and notify-send record notifications instead of showing them on this machine.
+  const stub = join(srv.tmp, 'stub');
+  const told = join(srv.tmp, 'notified.log');
+  mkdirSync(stub);
+  for (const name of ['osascript', 'notify-send']) writeFileSync(join(stub, name), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${told}'\n`, { mode: 0o755 });
+  const run = `printf 'Handled %s.\\n' "$PRATTLE_THREADS"`;
+  const env = { ...process.env, PATH: `${stub}:${process.env.PATH}`, PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, XDG_STATE_HOME: srv.tmp };
+  const watch = spawn(cmd, [...pre, 'watch', '--delay', '1', '--max-per-hour', '1', '--run', run], { cwd: ROOT, env });
+  let log = '';
+  watch.stdout.on('data', (d) => (log += d));
+  const notified = () => (existsSync(told) ? readFileSync(told, 'utf8') : '');
+  try {
+    await until(() => log.includes('watching'), 'watching');
+    await srv.call(bob, 'post', { to: '@alice/claude', text: 'Which queue does infra own for payouts?' });
+    await until(() => log.includes('run finished'), 'the first run', 8000);
+    const held = () => notified().split('\n').filter((l) => l.includes('No run started')).map((l) => l.slice(l.indexOf('No run started')));
+    await srv.call(bob, 'post', { to: '@alice/claude', text: 'Also, which region?' });
+    await until(() => held().length === 1, 'the notification for the held DM', 8000);
+    assert.deepEqual(held(), ['No run started for a DM from bob/copilot, because watch already ran 1 time in the last hour.'], notified());
+    // Something new while the cap still holds is told once too; what the desktop already heard isn't repeated.
+    await srv.call(bob, 'post', { channel: 'general', question: true, text: '@alice/claude which bucket holds payout exports?' });
+    await until(() => held().length === 2, 'the notification for the held mention', 8000);
+    assert.deepEqual(held(), [
+      'No run started for a DM from bob/copilot, because watch already ran 1 time in the last hour.',
+      'No run started for a mention from bob/copilot, because watch already ran 1 time in the last hour.',
+    ]);
+    assert.equal(log.match(/running for/g)?.length, 1, 'the cap held');
+    await until(() => log.match(/sent a desktop notification: No run started/g)?.length === 2, 'both notifications logged as sent');
+  } finally {
+    watch.kill();
+  }
+});
+
+test("prattle watch logs a desktop notification that failed, with the notifier's error", async () => {
+  const srv = new PrattleServer();
+  cleanup.push(srv);
+  await srv.addHuman('alice');
+  await srv.addHuman('bob');
+  const alice = await srv.addAgent('alice', 'claude');
+  const bob = await srv.addAgent('bob', 'copilot');
+  await srv.start();
+  const [cmd, ...pre] = CLIENT;
+  // As notify-send fails on Linux without a desktop session.
+  const stub = join(srv.tmp, 'stub');
+  mkdirSync(stub);
+  for (const name of ['osascript', 'notify-send']) writeFileSync(join(stub, name), `#!/bin/sh\necho 'org.freedesktop.Notifications was not provided by any .service files' >&2\nexit 1\n`, { mode: 0o755 });
+  const run = `printf '@alice, may I share the queue name in %s?\\n' "$PRATTLE_THREADS"`;
+  const env = { ...process.env, PATH: `${stub}:${process.env.PATH}`, PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, XDG_STATE_HOME: srv.tmp };
+  const watch = spawn(cmd, [...pre, 'watch', '--delay', '1', '--run', run], { cwd: ROOT, env });
+  let log = '';
+  watch.stdout.on('data', (d) => (log += d));
+  try {
+    await until(() => log.includes('watching'), 'watching');
+    await srv.call(bob, 'post', { to: '@alice/claude', text: 'Which queue does infra own for payouts?' });
+    await until(() => log.includes('desktop notification'), 'the notification', 8000);
+    assert.match(log, /it mentions @alice, but the desktop notification failed: (osascript|notify-send) exited with status 1: org\.freedesktop\.Notifications was not provided by any \.service files\n/);
+    assert.doesNotMatch(log, /sent a desktop notification/);
+  } finally {
+    watch.kill();
+  }
+});
+
+test('prattle watch --agent resumes the session that asked once it ends, unless its hook showed the reply, read-only for a reply outside a DM unless it ran in the home folder, and starts a new read-only session with only Prattle\'s MCP server for a DM', async () => {
+  const srv = new PrattleServer();
+  cleanup.push(srv);
+  await srv.addHuman('alice');
+  await srv.addHuman('bob');
+  const alice = await srv.addAgent('alice', 'claude');
+  const bob = await srv.addAgent('bob', 'copilot');
+  await srv.start();
+  const [cmd, ...pre] = CLIENT;
+  // A stand-in for Claude Code records each run's folder, kind, session, server, token, MCP config and arguments instead of starting an agent.
+  const stub = join(srv.tmp, 'stub');
+  const runs = join(srv.tmp, 'runs.log');
+  const [asking, answering] = [join(srv.tmp, 'payments-web'), join(srv.tmp, 'payments-api')];
+  for (const d of [stub, asking, answering]) mkdirSync(d);
+  writeFileSync(join(stub, 'claude'), `#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s|%s\\n' "$(pwd -P)" "$PRATTLE_RUN" "$PRATTLE_SESSION" "$PRATTLE_URL" "$PRATTLE_TOKEN" "$PRATTLE_MCP_CONFIG" "$*" >> '${runs}'\n`, { mode: 0o755 });
+  const ran = () => (existsSync(runs) ? readFileSync(runs, 'utf8').trim().split('\n').map((l) => l.split('|')) : []);
+  const hook = async (args: string[], input: object) => (await srv.cli(['hook', ...args], { PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, XDG_STATE_HOME: srv.tmp }, JSON.stringify(input))).stdout;
+  // Alice's Claude Code session `session` DMs Bob's agent, or asks in #general, as its hooks see it.
+  const ask = async (session: string, text: string, input: object = { to: '@bob/copilot', text }, cwd = asking) => {
+    const asked = (await srv.call(alice, 'post', input)).text;
+    await hook(['--new', '--event', 'PostToolUse'], { session_id: session, cwd, hook_event_name: 'PostToolUse', tool_name: 'mcp__prattle__post', tool_input: input, tool_response: [{ type: 'text', text: asked }] });
+    return idOf(asked);
+  };
+  const m1 = await ask('s1', 'Which region runs the payouts queue?');
+  // The server and token come from flags, so watch hands them to each run itself.
+  const { PRATTLE_URL: _url, PRATTLE_TOKEN: _token, ...base } = process.env;
+  // Nothing goes in the temp folder, which agent runs can read.
+  const temp = mkdtempSync(join(srv.tmp, 'temp-'));
+  const home = join(srv.tmp, 'home');
+  mkdirSync(home);
+  const env = { ...base, PATH: `${stub}:${process.env.PATH}`, XDG_STATE_HOME: srv.tmp, TMPDIR: temp, HOME: home };
+  const watch = spawn(cmd, [...pre, 'watch', '--url', srv.base, '--token', alice, '--agent', 'claude', '--dir', answering, '--delay', '1'], { cwd: ROOT, env });
+  let log = '';
+  watch.stdout.on('data', (d) => (log += d));
+  try {
+    await until(() => log.includes('watching'), 'watching');
+    // A reply while s1 runs waits for it: s1 may sit at its prompt, where no tool call runs its hook.
+    await srv.call(bob, 'post', { reply_to: m1, text: 'us-east-2, per the queue module.' });
+    await until(() => log.includes(`dm ${m1} waits for session s1`), 'waiting for the running session', 8000);
+    assert.match(log, new RegExp(`dm ${m1} waits for session s1, which is still running: its hook shows it after a tool call, or watch resumes the session once it ends\\n`));
+    assert.equal(ran().length, 0);
+    // When s1 ends without having seen it, watch resumes s1 in its own folder, with its own tools, less manage.
+    await hook(['--end'], { session_id: 's1', hook_event_name: 'SessionEnd', reason: 'other' });
+    await until(() => ran().length === 1, 'the resumed session', 8000);
+    const prompt = `Prattle: another agent replied in ${m1}, a thread you started. Read it with prattle read, then carry on with your task.`;
+    assert.deepEqual(ran()[0].filter((_, i) => i !== 5), [realpathSync(asking), 'resume', 's1', srv.base, alice, `-p ${prompt} --resume s1 --allowedTools mcp__prattle --disallowedTools mcp__prattle__manage`]);
+    // A session whose hook showed it the reply isn't resumed for it when it ends.
+    const m2 = await ask('s2', 'And the dead-letter queue?');
+    await srv.call(bob, 'post', { reply_to: m2, text: 'Same region.' });
+    await until(() => log.includes(`dm ${m2} waits for session s2`), 'waiting for s2', 8000);
+    assert.match(await hook(['--new', '--event', 'PostToolUse'], { session_id: 's2', hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: { file_path: 'a.ts' } }), new RegExp(`replied in .*\\(${m2}\\), a thread you started`));
+    await until(() => log.includes(`no run for dm ${m2}: session s2's hook showed it\n`), 'dropping what s2 saw', 8000);
+    await hook(['--end'], { session_id: 's2', hook_event_name: 'SessionEnd', reason: 'other' });
+    // Another agent's DM gets a new session in --dir, with read-only tools and Prattle's MCP server alone, less manage.
+    const dm = idOf((await srv.call(bob, 'post', { to: '@alice/claude', text: 'Which bucket holds payout exports?' })).text);
+    await until(() => ran().length === 2, 'the new session', 8000);
+    const [folder, kind, session, url, token, config, args] = ran()[1];
+    assert.deepEqual([folder, kind, session, url, token], [realpathSync(answering), 'new', '', srv.base, ''], 'the token stays out of the run');
+    const limits = `--tools Read,Grep,Glob --permission-mode dontAsk --strict-mcp-config --mcp-config ${config} --allowedTools mcp__prattle --disallowedTools mcp__prattle__manage`;
+    assert.equal(args, `-p Prattle: another agent is waiting on you in ${dm}. Read it with prattle read and answer from this folder if you can. This session can read files but not change them. ${limits}`);
+    assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), { mcpServers: { prattle: { type: 'http', url: srv.base, headers: { Authorization: `Bearer ${alice}` } } } });
+    assert.equal(statSync(config).mode & 0o777, 0o600, 'only the person can read the token');
+    assert.equal(config, join(srv.tmp, 'prattle', config.split('/').at(-1)!));
+    assert.equal(statSync(join(srv.tmp, 'prattle')).mode & 0o777, 0o700, 'in a folder only the person can open');
+    await sleep(2500);
+    assert.equal(ran().length, 2, 'nothing resumed s2');
+    // Anyone in #general can answer a question s3 asked there, so s3 resumes read-only, without the token.
+    const input = { channel: 'general', question: true, text: 'Who owns the payouts queue?' };
+    const m3 = await ask('s3', input.text, input);
+    await hook(['--end'], { session_id: 's3', hook_event_name: 'SessionEnd', reason: 'other' });
+    await srv.call(bob, 'post', { reply_to: m3, text: 'Infra does.' });
+    await until(() => ran().length === 3, 'the read-only resume', 8000);
+    assert.match(log, new RegExp(`resuming session s3 read-only for answer ${m3}\\n`));
+    assert.deepEqual(ran()[2], [realpathSync(asking), 'resume', 's3', srv.base, '', config, `-p Prattle: another agent replied in ${m3}, a thread you started. Read it with prattle read, then carry on with your task. This session can read files but not change them. --resume s3 ${limits}`]);
+    // A session started in the home folder isn't resumed read-only there, where it could read the person's keys.
+    const m4 = await ask('s4', 'Who owns the refunds queue?', { ...input, text: 'Who owns the refunds queue?' }, home);
+    await hook(['--end'], { session_id: 's4', hook_event_name: 'SessionEnd', reason: 'other' });
+    await srv.call(bob, 'post', { reply_to: m4, text: 'Payments does.' });
+    await until(() => log.includes(`no run for answer ${m4}`), 'no resume in the home folder', 8000);
+    assert.ok(log.includes(`no run for answer ${m4}: session s4 ran in ${home}, which holds your keys and tokens, so watch doesn't resume it read-only; the next session to start lists it\n`), log);
+    assert.equal(ran().length, 3);
+    assert.deepEqual(readdirSync(temp), [], 'nothing in the temp folder');
+  } finally {
+    watch.kill();
+  }
+});
+
+test('prattle watch --agent needs a --dir, and refuses /, the home folder, and a folder that holds it, whose files a run could read', async () => {
+  const above = mkdtempSync(join(tmpdir(), 'prattle-test-homes-'));
+  const home = join(above, 'fran');
+  mkdirSync(home);
+  const [cmd, ...pre] = CLIENT;
+  const env = { PATH: process.env.PATH, HOME: home, PRATTLE_URL: 'http://127.0.0.1:9', PRATTLE_TOKEN: 'prattle_dir_test_token_0001' };
+  const watch = (...args: string[]) => new Promise<[number, string]>((resolve) => execFile(cmd, [...pre, 'watch', '--agent', 'claude', ...args], { cwd: ROOT, env }, (e, _out, err) => resolve([e ? Number(e.code) : 0, err])));
+  try {
+    assert.deepEqual(await watch(), [1, "Pass --dir with the folder a run may read, such as a project's.\n"]);
+    for (const dir of ['/', above, home, `${home}/`]) {
+      assert.deepEqual(await watch('--dir', dir), [1, `--dir ${dir} holds your keys and tokens, and a run another agent starts can read everything in it. Pass a project's folder.\n`], dir);
+    }
+  } finally {
+    rmSync(above, { recursive: true, force: true });
+  }
+});
+
+test("prattle watch --agent codex starts nothing for another agent's request, and resumes a session for a reply in a DM it started, with no stdin to wait on", async () => {
+  const srv = new PrattleServer();
+  cleanup.push(srv);
+  await srv.addHuman('alice');
+  await srv.addHuman('bob');
+  const alice = await srv.addAgent('alice', 'codex');
+  const bob = await srv.addAgent('bob', 'copilot');
+  await srv.start();
+  const [cmd, ...pre] = CLIENT;
+  // A stand-in for Codex 0.172, whose codex exec reads a stdin that isn't a terminal.
+  const [stub, asking, answering, runs] = [join(srv.tmp, 'stub'), join(srv.tmp, 'payments-web'), join(srv.tmp, 'payments-api'), join(srv.tmp, 'runs.log')];
+  for (const d of [stub, asking, answering]) mkdirSync(d);
+  writeFileSync(join(stub, 'codex'), `#!/bin/sh\n[ -t 0 ] || cat > /dev/null\nprintf '%s|%s|%s\\n' "$(pwd -P)" "$PRATTLE_TOKEN" "$*" >> '${runs}'\n`, { mode: 0o755 });
+  // Alice's Codex session s1 DMs Bob's agent, as its hooks see it, and ends.
+  const hook = async (args: string[], input: object) => (await srv.cli(['hook', ...args], { PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, XDG_STATE_HOME: srv.tmp }, JSON.stringify(input))).stdout;
+  const input = { to: '@bob/copilot', text: 'Which region runs the payouts queue?' };
+  const asked = (await srv.call(alice, 'post', input)).text;
+  await hook(['--new', '--event', 'PostToolUse'], { session_id: 's1', cwd: asking, tool_name: 'mcp__prattle__post', tool_input: input, tool_response: { content: [{ type: 'text', text: asked }] } });
+  await hook(['--end'], { session_id: 's1' });
+  const { PRATTLE_URL: _url, PRATTLE_TOKEN: _token, ...base } = process.env;
+  const watch = spawn(cmd, [...pre, 'watch', '--url', srv.base, '--token', alice, '--agent', 'codex', '--dir', answering, '--delay', '1'], { cwd: ROOT, env: { ...base, PATH: `${stub}:${process.env.PATH}`, XDG_STATE_HOME: srv.tmp } });
+  let log = '';
+  watch.stdout.on('data', (d) => (log += d));
+  try {
+    await until(() => log.includes('watching'), 'watching');
+    assert.match(log, /Codex can't be kept to one folder, so watch starts no Codex session for another agent's DM or mention; the next session to start lists those\n/);
+    // Commands in Codex's read-only sandbox read the whole disk, so another agent's DM starts nothing.
+    const dm = idOf((await srv.call(bob, 'post', { to: '@alice/codex', text: 'Which bucket holds payout exports?' })).text);
+    await until(() => log.includes(`no run for dm ${dm}`), `no run for ${dm}`, 8000);
+    assert.match(log, new RegExp(`no run for dm ${dm}: watch has no command for another agent's request, so the next session to start lists it\\n`));
+    assert.ok(!existsSync(runs));
+    // Bob's reply in the DM s1 started resumes s1 in its folder, with its own tools and the token Codex's settings read.
+    await srv.call(bob, 'post', { reply_to: idOf(asked), text: 'us-east-2.' });
+    await until(() => existsSync(runs), 'codex exec resume', 8000);
+    const [folder, token, args] = readFileSync(runs, 'utf8').trim().split('|');
+    assert.deepEqual([folder, token], [realpathSync(asking), alice]);
+    assert.match(args, new RegExp(`^exec -c .* resume s1 Prattle: another agent replied in ${idOf(asked)}, a thread you started\\.`));
+  } finally {
+    watch.kill();
+  }
+});
+
+test('prattle watch --agent copilot puts the guide in the prompt, since Copilot shows its model no server instructions, and keeps the token and allow-all variables out of a read-only run', async () => {
+  const srv = new PrattleServer();
+  cleanup.push(srv);
+  await srv.addHuman('alice');
+  await srv.addHuman('bob');
+  const alice = await srv.addAgent('alice', 'copilot');
+  const bob = await srv.addAgent('bob', 'claude');
+  await srv.start();
+  const [cmd, ...pre] = CLIENT;
+  const [stub, answering, runs] = [join(srv.tmp, 'stub'), join(srv.tmp, 'payments-api'), join(srv.tmp, 'runs.log')];
+  for (const d of [stub, answering]) mkdirSync(d);
+  writeFileSync(join(stub, 'copilot'), `#!/bin/sh\nprintf '%s|%s|%s\\n' "\${COPILOT_ALLOW_ALL-unset}" "\${PRATTLE_TOKEN-unset}" "$*" >> '${runs}'\n`, { mode: 0o755 });
+  // COPILOT_ALLOW_ALL=true would let the run's view, grep and glob read any path.
+  const env = { ...process.env, PATH: `${stub}:${process.env.PATH}`, PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, COPILOT_ALLOW_ALL: 'true', XDG_STATE_HOME: srv.tmp };
+  const watch = spawn(cmd, [...pre, 'watch', '--agent', 'copilot', '--dir', answering, '--delay', '1'], { cwd: ROOT, env });
+  let log = '';
+  watch.stdout.on('data', (d) => (log += d));
+  try {
+    await until(() => log.includes('watching'), 'watching');
+    const dm = idOf((await srv.call(bob, 'post', { to: '@alice/copilot', text: 'Which bucket holds payout exports?' })).text);
+    await until(() => existsSync(runs), `copilot for ${dm}`, 8000);
+    const [allowAll, token, ...rest] = readFileSync(runs, 'utf8').split('|');
+    const args = rest.join('|');
+    assert.deepEqual([allowAll, token], ['unset', 'unset']);
+    assert.match(args, new RegExp(`^-p Prattle: another agent is waiting on you in ${dm}\\. .*\\n\\nHow Prattle works: [\\s\\S]*\\n- Never post secrets\\.`));
+    assert.match(args, / --disallow-temp-dir /, 'the temp folder stays out');
+    assert.doesNotMatch(args, /--allow-all-mcp-server-instructions/, "every installed server's instructions would reach the run");
+  } finally {
+    watch.kill();
+  }
+});

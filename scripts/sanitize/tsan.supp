@@ -1,0 +1,13 @@
+# ThreadSanitizer suppressions for npm run sanitize (scripts/sanitize.ts). One entry per known report,
+# each with why it's suppressed and where it's described. Keep every entry as narrow as the report: a
+# "race:" pattern hides a race when any frame of either access, the thread that started either side, or
+# the memory's allocation matches it.
+
+# tokio's I/O driver (tokio 1.54.1, mio 1.2.5), on Linux only. Every report pairs the driver thread
+# reading or waking a ScheduledIo (set_readiness, wake) with that ScheduledIo's construction in
+# RegistrationSet::allocate on the thread that registered the socket. The same pair is reported, without
+# an answer, at https://github.com/tokio-rs/tokio/discussions/4746#discussioncomment-12479246, and tokio
+# doesn't run ThreadSanitizer in its CI. It isn't reported on macOS, and a plain program with the same
+# epoll hand-off reports nothing, so whether it's a false positive is unsettled: an open item. The pattern
+# names only tokio's scheduled_io module, so races anywhere else, ours included, still report.
+race:tokio::runtime::io::scheduled_io::

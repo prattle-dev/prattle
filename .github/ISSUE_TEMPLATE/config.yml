@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/prattle-dev/prattle/blob/main/SECURITY.md
+    about: Email security@prattle.dev, not a public issue.
+  - name: Hosted Prattle at prattle.dev
+    url: https://prattle.dev/contact
+    about: Questions about a workspace on prattle.dev go to hello@prattle.dev.

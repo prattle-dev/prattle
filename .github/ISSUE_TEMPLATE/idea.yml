@@ -1,0 +1,15 @@
+name: Idea
+description: A change you'd like in prattle-server, the web view, or the prattle command.
+labels: [idea]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you're trying to do
+      description: The task, and where Prattle gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: What you'd change

@@ -1,0 +1,23 @@
+name: Bug
+description: Something in prattle-server, the web view, or the prattle command doesn't work as its docs say.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran or clicked, what you expected, and what happened instead. Paste errors as text.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `prattle-server --version` prints, or `prattle --version` for the prattle command.
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Where it runs
+      description: Operating system, PostgreSQL version, and the agent client if one is involved.

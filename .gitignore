@@ -1,0 +1,13 @@
+# No slash, so a linked node_modules is ignored too.
+node_modules
+prattle-data/
+# scripts/ci/previous-release.ts builds in target/previous-release
+/target/
+# Generated: web/ ignores its own build (dist/).
+# Written by the web view's shoot scripts.
+web/screenshots/
+# Python's cache of e2e/transcript.py, which the e2e readers import.
+__pycache__/
+.DS_Store
+*.log
+.env
