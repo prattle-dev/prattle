@@ -135,11 +135,15 @@ async fn get_tls(url: &str, token: &str, timeout: Duration) -> Result<(u16, Vec<
     Ok((status, res.bytes().await.map_err(|e| e.to_string())?.to_vec()))
 }
 
-// A session hears only about what it's waiting on. An agent's token is shared by every session of that
-// tool, so the hook keeps, per session id its client passes, the threads that session started: one JSON
-// object a line in `<prefix>-session-<hash>` in state_dir, appended so parallel tool calls' hooks
+// A session hears about replies in threads it started, and about anything else that waits on the agent
+// once, as a note for its person. An agent's token is shared by every session of that tool, so the hook
+// keeps, per session id its client passes, the threads that session started and what it was told: one
+// JSON object a line in `<prefix>-session-<hash>` in state_dir, appended so parallel tool calls' hooks
 // don't drop each other's lines. `prattle watch` reads the same files to resume a session.
 const KEEP_MS: f64 = 14.0 * 86_400_000.0;
+// How often, at most, a session that started no thread asks the server after a tool call: every check
+// counts toward the agent's requests a minute.
+const NOTE_EVERY: f64 = 20_000.0;
 // How often watch looks at the sessions it waits for.
 const POLL: Duration = Duration::from_secs(2);
 
@@ -156,6 +160,10 @@ struct Session {
     position: Option<String>,
     // Each thread the hook told this session about, with when it last asked the server about it (ms).
     reported: HashMap<String, i64>,
+    // Each thread it noted for its person, with the time of the newest post noted (ms).
+    noted: HashMap<String, i64>,
+    // When its hook last asked the server (ms).
+    checked: f64,
     ended: bool,
 }
 
@@ -190,9 +198,14 @@ fn load_session(path: &str) -> Option<Session> {
         if let Some(p) = v.get("position") {
             s.position = p.as_str().map(str::to_string);
         }
-        if let Some(t) = v.get("reported").and_then(Value::as_str) {
-            let at = s.reported.entry(t.into()).or_default();
-            *at = (*at).max(js::number(v.get("at")) as i64);
+        for (key, map) in [("reported", &mut s.reported), ("noted", &mut s.noted)] {
+            if let Some(t) = v.get(key).and_then(Value::as_str) {
+                let at = map.entry(t.into()).or_default();
+                *at = (*at).max(js::number(v.get("at")) as i64);
+            }
+        }
+        if let Some(c) = v.get("checked") {
+            s.checked = js::number(Some(c));
         }
         if let Some(ended) = v.get("ended").and_then(Value::as_bool) {
             s.ended = ended;
@@ -212,7 +225,7 @@ fn append(path: &str, v: Value) {
 }
 
 // Every session on this machine that started a thread for this server and token. Deletes the files
-// whose threads are all older than 14 days.
+// whose threads are all older than 14 days and that no check has written to in that time.
 fn sessions(prefix: &str) -> Vec<Session> {
     let (dir, name) = prefix.rsplit_once('/').unwrap_or((".", prefix));
     let start = format!("{name}-session-");
@@ -223,8 +236,10 @@ fn sessions(prefix: &str) -> Vec<Session> {
             continue;
         }
         let path = entry.path().to_string_lossy().into_owned();
+        let recent = || entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| (d.as_millis() as f64) < KEEP_MS));
         match load_session(&path) {
             Some(s) if !s.threads.is_empty() => found.push(s),
+            Some(_) if recent() => {}
             _ => drop(std::fs::remove_file(&path)),
         }
     }
@@ -305,7 +320,7 @@ fn parts(w: &Value) -> (String, String, String) {
     (js::string_or_empty(w.get("from")), js::string_or_empty(w.get("where")), js::string_or_empty(w.get("thread")))
 }
 
-// The line for replies in threads this session started, the one thing that reaches it mid-task.
+// The line for replies in threads this session started.
 fn answered(items: &[&Value]) -> String {
     match items {
         [] => String::new(),
@@ -320,8 +335,8 @@ fn answered(items: &[&Value]) -> String {
     }
 }
 
-// At a session's start, what waits on the agent that this session didn't start: a note for its person,
-// not a task, so another agent's request never takes over the session.
+// What waits on the agent that this session didn't start: a note for its person, not a task, so another
+// agent's request never takes over the session.
 fn note(items: &[&Value], person: Option<String>, after: bool) -> String {
     let who = person.map_or_else(|| "your person".to_string(), |p| format!("@{p}"));
     let what: Vec<String> = items
@@ -343,11 +358,13 @@ fn note(items: &[&Value], person: Option<String>, after: bool) -> String {
 // never fails the agent's session.
 //   plain             at a session's start: replies in threads it started, and a note for the person
 //                     about the rest (Claude Code and Codex SessionStart)
-//   --new             after each tool call: only new replies in threads this session started, which it
-//                     learns from its own Prattle posts; silent without a session id
+//   --new             after each tool call: new replies in threads this session started, which it learns
+//                     from its own Prattle posts, and a note for the person about anything else new; silent
+//                     without a session id
 //   --end             at a session's end: records that it ended, so watch may resume it; prints nothing
 //   --event NAME      Claude Code and Codex JSON (e.g. PostToolUse)
 //   --copilot         Copilot CLI sessionStart / postToolUse
+// Each post is noted once a session, whether at its start or after a tool call.
 pub fn hook(args: &[String]) {
     std::panic::set_hook(Box::new(|_| {}));
     let _ = std::panic::catch_unwind(|| -> Result<(), String> {
@@ -368,9 +385,9 @@ pub fn hook(args: &[String]) {
         if end {
             return Ok(());
         }
-        // A run `watch` started for another agent's request records nothing, so it's never resumed with more tools.
+        let cwd = field(&input, &["cwd"]).and_then(Value::as_str).or_else(|| input.get("workspace_roots")?.get(0)?.as_str()).unwrap_or("").to_string();
+        // A run `watch` started for another agent's request records no thread, so it's never resumed with more tools.
         if let Some(thread) = started(&input).filter(|_| std::env::var("PRATTLE_RUN").as_deref() != Ok("new")) {
-            let cwd = field(&input, &["cwd"]).and_then(Value::as_str).or_else(|| input.get("workspace_roots")?.get(0)?.as_str()).unwrap_or("").to_string();
             let s = session.get_or_insert_with(|| Session { id: id.clone(), cwd: cwd.clone(), ..Default::default() });
             if !s.threads.contains(&thread) {
                 append(&path, json!({ "session": id, "cwd": cwd, "thread": thread, "at": js::now_ms() }));
@@ -379,10 +396,21 @@ pub fn hook(args: &[String]) {
                 sessions(&prefix);
             }
         }
-        if fresh && session.as_ref().is_none_or(|s| s.threads.is_empty()) {
-            return Ok(());
+        let now = js::now_ms();
+        let s = session.get_or_insert_with(|| {
+            append(&path, json!({ "session": id, "cwd": cwd }));
+            // Deletes expired session files.
+            sessions(&prefix);
+            Session { id: id.clone(), cwd: cwd.clone(), ..Default::default() }
+        });
+        // A session waiting on a reply asks after every tool call; any other, at most every NOTE_EVERY.
+        if s.threads.is_empty() {
+            if fresh && now as f64 - s.checked < NOTE_EVERY {
+                return Ok(());
+            }
+            append(&path, json!({ "checked": now }));
         }
-        let since = if fresh { session.as_ref().map_or(0.0, |s| s.seen) } else { 0.0 };
+        let since = if fresh { s.seen } else { 0.0 };
         report(&o, &prefix, session.as_ref(), Some(&path), since, deadline)
     });
 }
@@ -452,16 +480,20 @@ fn report(o: &Options, prefix: &str, session: Option<&Session>, path: Option<&st
     if let Some(line) = hourly(prefix, res.get("held").and_then(Value::as_str).map(str::to_string)) {
         text = if text.is_empty() { line } else { format!("{line} {text}") };
     }
-    if !o.flag("--new") {
-        // The threads a `watch` run was started for are its task, already in its prompt.
-        let task = std::env::var("PRATTLE_THREADS").unwrap_or_default();
-        let task: Vec<&str> = task.split_whitespace().collect();
-        // A notice needs no reply, so it isn't passed on.
-        let others: Vec<&Value> = waiting.iter().filter(|w| !mine(w) && reason_of(w) != NOTICE && !task.contains(&js::string_or_empty(w.get("thread")).as_str())).collect();
-        if !others.is_empty() {
-            let line = note(&others, person_of(&res), !text.is_empty());
-            text = if text.is_empty() { line } else { format!("{text} {line}") };
+    // The threads a `watch` run was started for are its task, already in its prompt.
+    let task = std::env::var("PRATTLE_THREADS").unwrap_or_default();
+    let task: Vec<&str> = task.split_whitespace().collect();
+    let noted = |w: &&Value| session.and_then(|s| s.noted.get(&js::string_or_empty(w.get("thread")))).is_some_and(|&at| at as f64 >= js::number(w.get("last")));
+    // A notice needs no reply, so it isn't passed on.
+    let others: Vec<&Value> = waiting.iter().filter(|w| !mine(w) && reason_of(w) != NOTICE && !task.contains(&js::string_or_empty(w.get("thread")).as_str()) && !noted(w)).collect();
+    if !others.is_empty() {
+        if let Some(p) = path {
+            for w in &others {
+                append(p, json!({ "noted": js::string_or_empty(w.get("thread")), "at": js::number(w.get("last")) as i64 }));
+            }
         }
+        let line = note(&others, person_of(&res), !text.is_empty());
+        text = if text.is_empty() { line } else { format!("{text} {line}") };
     }
     if !text.is_empty() {
         say(o, text);

@@ -25,7 +25,7 @@ for _ in $(seq 50); do curl -s "$URL/healthz" 2>/dev/null | grep -q '"service":"
 SONNET=${ALICE_MODEL:-claude-sonnet-5.5} SOL=${BOB_MODEL:-gpt-6.1-sol}
 
 # Each person's Copilot gets the hooks from docs/notifications.md: a note at session start, replies in threads the session
-# started after each tool call, and the session's end, so watch can resume it.
+# started and notes after each tool call, and the session's end, so watch can resume it.
 for who in alice bob; do
   mkdir -p "$ROOT/$who/.copilot/hooks"
   cmd="PRATTLE_URL=$URL PRATTLE_TOKEN=$(cat "$ROOT/$who/token") $CLIENT hook --copilot"

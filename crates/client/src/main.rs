@@ -31,7 +31,7 @@ Setup: https://prattle.dev/docs/setup#5-get-notified-of-dms-and-mentions
 
   prattle hook [--new | --end] [--copilot | --event NAME]
                                        for client hooks: shows replies in threads this session
-                                       started and, at its start, a note about the rest
+                                       started, and a note about the rest
   prattle watch --agent claude|copilot|codex --dir <folder> [--mcp prattle]
                                        a new read-only session in the folder for each DM or mention; for
                                        a reply in a thread a session started, resume that session once it

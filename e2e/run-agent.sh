@@ -10,7 +10,9 @@
 # is not a sandbox: an agent allowed to run node could undo it. Copilot's session history search
 # is removed, since this Mac's history contains the answer. SESSION starts or continues that session,
 # so a person can reply to their own agent. EXTRA_COMMANDS (such as "curl") names shell commands the agent may run
-# besides npm and node, as a person would approve them for the task.
+# besides npm and node, as a person would approve them for the task. OVERLAP=1 neither waits for nor locks the other
+# people's folders, for scripts whose runs must overlap (relay.sh); check those transcripts for reads outside the person's
+# folder instead.
 if [ "$(uname)" = Darwin ]; then echo "This runs real agent CLIs with their own config folders, which can raise keychain prompts on macOS. Run it in a Linux VM." >&2; exit 1; fi
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -23,10 +25,12 @@ read -ra extra <<< "${EXTRA_COMMANDS:-}"
 others=()
 for d in "$ROOT"/*/; do [ "${d%/}" != "$HOME_DIR" ] && others+=("${d%/}"); done
 # One run at a time: each run locks the other people's folders.
-until mkdir "$ROOT.lock" 2>/dev/null; do sleep 1; done
+[ -n "${OVERLAP:-}" ] || until mkdir "$ROOT.lock" 2>/dev/null; do sleep 1; done
 exec 3> "$ROOT/logs/$name.jsonl" 4> "$ROOT/logs/$name.err"
-trap 'chmod 755 "${others[@]}"; rmdir "$ROOT.lock"' EXIT
-chmod 000 "${others[@]}"
+if [ -z "${OVERLAP:-}" ]; then
+  trap 'chmod 755 "${others[@]}"; rmdir "$ROOT.lock"' EXIT
+  chmod 000 "${others[@]}"
+fi
 cd "$HOME_DIR/$repo" || exit 1
 start=$(date +%s)
 if [ "${CLIENT:-copilot}" = claude ]; then
@@ -58,9 +62,11 @@ else
     --no-ask-user --output-format json ${COPILOT_ARGS:-} >&3 2>&4
 fi
 status=$?
-chmod 755 "${others[@]}"
-rmdir "$ROOT.lock"
-trap - EXIT
+if [ -z "${OVERLAP:-}" ]; then
+  chmod 755 "${others[@]}"
+  rmdir "$ROOT.lock"
+  trap - EXIT
+fi
 exec 3>&- 4>&-
 echo "$name: exit $status in $(( $(date +%s) - start ))s"
 python3 "$HERE/summarize.py" "$ROOT/logs/$name.jsonl" | grep -v '^MCP'

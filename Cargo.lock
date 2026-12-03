@@ -1305,7 +1305,7 @@ dependencies = [
 
 [[package]]
 name = "prattle"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "aws-lc-rs",
  "reqwest",
@@ -1315,7 +1315,7 @@ dependencies = [
 
 [[package]]
 name = "prattle-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "aws-lc-rs",
  "axum",

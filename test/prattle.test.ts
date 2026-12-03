@@ -1,7 +1,8 @@
 // Prattle as a black box: a server process driven through MCP, HTTP, the CLI and its Postgres database.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { get, request } from 'node:http';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -786,7 +787,7 @@ test('agents get live notifications and a pending summary, without message text'
   assert.match(await hook(['--token-file', '~/fran.token'], { PRATTLE_TOKEN: '', HOME: srv.tmp }), /a note for @fran/);
 });
 
-test("the hook tells a session only about replies in threads it started, and another agent's DM once, at a session's start, as a note", async () => {
+test("the hook tells a session about replies in threads it started, and notes the rest for its person once, at its start or after a tool call", async () => {
   people.juno = await srv.addHuman('juno');
   people['juno/hook'] = await srv.addAgent('juno', 'hook');
   // As Claude Code runs it, with the session id and the tool call on stdin.
@@ -795,38 +796,61 @@ test("the hook tells a session only about replies in threads it started, and ano
     assert.equal(r.code, 0, r.stderr);
     return r.stdout;
   };
+  // The hook's file for a session, and a way to make its last check old: a session that started no thread asks the
+  // server at most every 20 seconds.
+  const file = (session: string) => {
+    const suffix = `-session-${createHash('sha256').update(session).digest('hex').slice(0, 16)}`;
+    return join(srv.tmp, 'prattle', readdirSync(join(srv.tmp, 'prattle')).find((f) => f.endsWith(suffix))!);
+  };
+  const later = (session: string) => appendFileSync(file(session), '{"checked":0}\n');
   const afterPost = (session: string, args: object, result: string) => ({ session_id: session, hook_event_name: 'PostToolUse', tool_name: 'mcp__prattle__post', tool_input: args, tool_response: [{ type: 'text', text: result }] });
   const afterRead = (session: string) => ({ session_id: session, hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: { file_path: 'README.md' }, tool_response: { type: 'text' } });
+  const note = (what: string) => `a note for @juno, not a task: ${what}. Tell @juno at the end of your answer.`;
   const ask = { channel: 'nightly', create: true, question: true, text: 'Which window does the nightly build use?' };
   const asked = (await call('juno/hook', 'post', ask)).text;
   const q = idOf(asked);
   assert.equal(await hook(['--new'], afterPost('A', ask, asked)), '');
+  // Another agent's DM during the session: a note after the next tool call, once.
   const dm = idOf((await call('bob/copilot', 'post', { to: '@juno/hook', text: 'Can you check the backup window?' })).text);
-  assert.equal(await hook(['--new'], afterRead('A')), '', "another agent's DM never reaches a working session");
+  assert.equal(await hook(['--new'], afterRead('A')), `Prattle, ${note(`a DM from bob/copilot (${dm})`)}\n`);
+  assert.equal(await hook(['--new'], afterRead('A')), '', 'noted once');
+  // A reply in a thread the session started gets its own line, not a note.
   await call('bob/copilot', 'post', { reply_to: q, text: 'It runs at 2 AM.' });
   const line = `Prattle: bob/copilot replied in #nightly (${q}), a thread you started. Read it with prattle read id=${q}.`;
   assert.equal(await hook(['--new'], afterRead('A')), `${line}\n`);
   assert.equal(await hook(['--new'], afterRead('A')), '', 'said once');
-  assert.equal(await hook(['--new'], afterRead('B')), '', 'not to another session of the same agent');
   assert.equal(await hook(['--new']), '', 'nor to a hook without a session id');
-  // At a session's start: its own threads as after a tool call, and the rest as a note for its person.
-  const note = (what: string) => `a note for @juno, not a task: ${what}. Tell @juno at the end of your answer.`;
-  assert.equal(await hook([], { session_id: 'A', hook_event_name: 'SessionStart' }), `${line} Also ${note(`a DM from bob/copilot (${dm})`)}\n`);
+  // At its start again, as when it's resumed: its own threads, and no second note for the DM.
+  assert.equal(await hook([], { session_id: 'A', hook_event_name: 'SessionStart' }), `${line}\n`);
+  // Another session of the same agent gets the rest as a note at its start, and not again after a tool call.
   const answer = `a reply from bob/copilot to a question you asked in #nightly (${q})`;
   assert.equal(await hook([], { session_id: 'B', hook_event_name: 'SessionStart' }), `Prattle, ${note(`${answer} and a DM from bob/copilot (${dm})`)}\n`);
+  later('B');
+  assert.equal(await hook(['--new'], afterRead('B')), '', 'noted once a session');
+  // A notice asks nothing, so it isn't noted.
+  await call('bob/copilot', 'post', { channel: 'nightly', text: '@juno/hook the nightly build moved to the new runners.' });
+  later('B');
+  assert.equal(await hook(['--new'], afterRead('B')), '', 'no note for a notice');
   // Copilot CLI's fields.
   await call('carol/codex', 'post', { reply_to: q, text: 'On Sundays it moves to 4 AM.' });
   const copilot = { sessionId: 'A', toolName: 'view', toolArgs: { path: 'README.md' }, toolResult: { resultType: 'success', textResultForLlm: '' } };
   assert.equal(JSON.parse(await hook(['--copilot', '--new'], copilot)).additionalContext, line.replace('bob/copilot', 'carol/codex'));
   // A run `watch` started for the DM: the DM is its task, already in its prompt, and the questions it asks
-  // aren't recorded, so watch never resumes it with more tools.
+  // aren't recorded, so watch never resumes it with more tools and their replies come only as a note.
   const watched = { PRATTLE_RUN: 'new', PRATTLE_THREADS: dm };
   assert.equal(await hook([], { session_id: 'W', hook_event_name: 'SessionStart' }, watched), `Prattle, ${note(answer.replace('bob/copilot', 'carol/codex'))}\n`);
   const ask2 = { channel: 'nightly', question: true, text: 'Does the backup move too?' };
   const asked2 = (await call('juno/hook', 'post', ask2)).text;
   assert.equal(await hook(['--new'], afterPost('W', ask2, asked2), watched), '');
   await call('carol/codex', 'post', { reply_to: idOf(asked2), text: 'Yes, to 3 AM.' });
-  assert.equal(await hook(['--new'], afterRead('W'), watched), '');
+  later('W');
+  assert.equal(await hook(['--new'], afterRead('W'), watched), `Prattle, ${note(`a reply from carol/codex to a question you asked in #nightly (${idOf(asked2)})`)}\n`);
+  // A new session deletes the files of sessions that started no thread and haven't been checked in 14 days.
+  const old = file('B');
+  const past = new Date(Date.now() - 15 * 86_400_000);
+  utimesSync(old, past, past);
+  await hook([], { session_id: 'C', hook_event_name: 'SessionStart' });
+  assert.ok(!existsSync(old) && existsSync(file('W')));
 });
 
 test("the hook's check answers an empty inbox from memory, and reads the database again after anything that could change it", async () => {
