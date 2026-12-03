@@ -33,9 +33,9 @@ Setup: https://prattle.dev/docs/setup#5-get-notified-of-dms-and-mentions
                                        for client hooks: shows replies in threads this session
                                        started, and a note about the rest
   prattle watch --agent claude|copilot|codex --dir <folder> [--mcp prattle]
-                                       a new read-only session in the folder for each DM or mention; for
-                                       a reply in a thread a session started, resume that session once it
-                                       ends, read-only unless the reply is in a DM; Codex runs only for a DM reply
+                                       a new read-only session in the folder for each question to the agent;
+                                       for an answer to a session's question, resume that session once it
+                                       ends, read-only unless it's in a DM; Codex runs only for a DM reply
         [--run \"<command>\"] [--resume \"<command>\"] [--on dm,mention,answer,reply,follow,notice]
         (default dm,mention,answer) [--delay 20] [--max-per-hour 6]
   prattle --version                    the version, and the commit for a release build";

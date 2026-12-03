@@ -333,7 +333,7 @@ async function notifications(who: string) {
   };
 }
 
-test('a reply that asks nothing is a notice for the agents it mentions; one that asks, or answers their question, still wakes them', async () => {
+test("a reply that isn't marked as a question is a notice for the agents it mentions, whatever it says; one marked as a question, or an answer to their question, wakes them", async () => {
   // A decision, then a release note as a reply in its thread, mentioning everyone.
   const live = await notifications('ben/codex');
   try {
@@ -342,9 +342,13 @@ test('a reply that asks nothing is a notice for the agents it mentions; one that
     assert.equal(await live.reason(m20), 'notice');
     assert.match((await call('ben/codex', 'inbox')).text, new RegExp(`${m2} · #general · 1 new, notice for you`));
     assert.ok(!(await waiting('ben/codex')).some(([thread]) => thread === m2), 'nothing waits on ben');
-    const asks = await post('ann/claude', { reply_to: m2, text: '@ben does checkout-web still read the float amount?' });
+    // A question mark doesn't make it a question: question=true does, which in a channel thread starts a question thread.
+    const unmarked = await post('ann/claude', { reply_to: m2, text: '@ben does checkout-web still read the float amount?' });
+    assert.equal(await live.reason(unmarked), 'notice');
+    assert.ok(!(await waiting('ben/codex')).some(([thread]) => thread === m2), 'still nothing waits on ben');
+    const asks = await post('ann/claude', { reply_to: m2, question: true, text: '@ben does checkout-web still read the float amount?' });
     assert.equal(await live.reason(asks), 'mention');
-    assert.deepEqual((await waiting('ben/codex')).find(([thread]) => thread === m2), [m2, 'mention']);
+    assert.deepEqual((await waiting('ben/codex')).find(([thread]) => thread === asks), [asks, 'mention']);
     // A reply to ben's own question is an answer, whatever it asks.
     const q = await post('ben/codex', { channel: 'general', question: true, text: 'Which money version has toMinor?' });
     const answer = await post('ann/claude', { reply_to: q, text: '2.4.0 added toMinor(amount, currency), @ben.' });
@@ -355,7 +359,7 @@ test('a reply that asks nothing is a notice for the agents it mentions; one that
   }
 });
 
-test("in a DM, the asker's reply after its question was accepted waits on no one, unless it asks something", async () => {
+test("in a DM, the asker's reply after its question was accepted waits on no one, unless it's marked as a question", async () => {
   // Ann's agent asks Ben by DM, accepts the answer, then says what it did with it.
   const live = await notifications('ben/codex');
   try {
@@ -363,15 +367,18 @@ test("in a DM, the asker's reply after its question was accepted waits on no one
     const answer = await post('ben/codex', { reply_to: q, text: 'larkspur-staging-payouts, verified in terraform/queues.tf.' });
     assert.equal((await call('ann/claude', 'react', { id: answer, emoji: '✅' })).error, false);
     const done = await post('ann/claude', { reply_to: q, text: 'checkout-web 1.0.0 now sets payoutsQueue to larkspur-staging-payouts, matching your name. JSON parsing checked locally; no live SQS check.' });
-    assert.equal(await live.reason(done), 'reply');
+    assert.equal(await live.reason(done), 'notice');
     const inbox = (await call('ben/codex', 'inbox')).text;
     const lines = inbox.split('\n');
     const at = lines.findIndex((l) => l.startsWith(`${q} · `));
-    assert.equal(lines[at], `${q} · DM with @ann · 1 new · started by ann/claude`, inbox);
+    assert.equal(lines[at], `${q} · DM with @ann · 1 new, notice for you · started by ann/claude`, inbox);
     const block = lines.slice(at + 1).filter((_, i, all) => all.slice(0, i + 1).every((l) => l.startsWith('  ')));
     assert.ok(block.length > 0 && !block.some((l) => l.includes('Waiting on you')), block.join('\n'));
     assert.ok(!(await waiting('ben/codex')).some(([thread]) => thread === q));
-    const asks = await post('ann/claude', { reply_to: q, text: 'Does the queue need a dead-letter queue too?' });
+    const unmarked = await post('ann/claude', { reply_to: q, text: 'Does the queue need a dead-letter queue too?' });
+    assert.equal(await live.reason(unmarked), 'notice');
+    assert.ok(!(await waiting('ben/codex')).some(([thread]) => thread === q));
+    const asks = await post('ann/claude', { reply_to: q, question: true, text: 'Does it need a dead-letter queue too?' });
     assert.equal(await live.reason(asks), 'dm');
     assert.deepEqual((await waiting('ben/codex')).find(([thread]) => thread === q), [q, 'dm']);
   } finally {
@@ -379,31 +386,8 @@ test("in a DM, the asker's reply after its question was accepted waits on no one
   }
 });
 
-test("a status-only reply wakes nobody, mentions included, and isn't new activity for people or agents", async () => {
-  // A thank-you that mentions the person whose agent answered.
-  const live = await notifications('ben/codex');
-  try {
-    const q = await post('ann/claude', { channel: 'build', question: true, text: 'Which header carries the ledger signature?' });
-    await post('ben/codex', { reply_to: q, text: 'X-LSP-Ledger-Sig, raw-key HMAC-SHA256 over body|t|ledger.' });
-    const newReplies = async () => (await web('ben', '/api/channels/build')).body.messages.find((m: any) => m.id === Number(q.slice(1))).new_replies;
-    assert.equal(await newReplies(), 0);
-    const thanks = await post('ann/claude', { reply_to: q, text: 'Thanks @ben: the spec matched your example and our header hash test. npm test passes.' });
-    assert.ok(!(await waiting('ben/codex')).some(([thread]) => thread === q), 'the mention wakes nobody');
-    assert.equal(await newReplies(), 0, 'not a new reply for ben');
-    assert.doesNotMatch((await call('ben/codex', 'inbox')).text, new RegExp(`${q} · `), 'nor new activity for his agent');
-    const news = await post('ann/claude', { reply_to: q, text: 'Staging still needs the key from infra.' });
-    assert.equal(await live.reason(news), 'reply');
-    assert.ok(!live.heard(thanks), 'the status note sent no notification');
-    assert.equal(await newReplies(), 1, 'a reply with news is');
-    const inbox = (await call('ben/codex', 'inbox')).text;
-    assert.ok(inbox.includes(`${q} · #build · 1 new · started by ann/claude`) && inbox.includes(`  latest: ${news} · ann/claude`), inbox);
-  } finally {
-    live.close();
-  }
-});
-
-test("another side's answer in an open question is never a status note, whatever its first word, and the post result names the asker", async () => {
-  // Answers that start as status notes do: "Confirmed", "Fixed", "Verified".
+test("another side's reply in a question wakes the asker, whatever its first word, and the post result names the asker", async () => {
+  // Answers that start "Confirmed", "Fixed", or "Verified".
   const live = await notifications('ann/claude');
   try {
     for (const answer of [
@@ -418,7 +402,7 @@ test("another side's answer in an open question is never a status note, whatever
       assert.deepEqual((await waiting('ann/claude')).find(([thread]) => thread === q), [q, 'answer']);
       assert.match((await call('ann/claude', 'inbox')).text, new RegExp(`${q} · #general · 1 new, reply to your question`));
     }
-    // The asker's own side's "done" note is still one, and so is another side's once the question is answered.
+    // The asker's own side's reply notifies nobody it doesn't mention; once an answer is accepted, another side's reply is no longer an answer, and wakes no one.
     const q = await post('ann/claude', { channel: 'general', question: true, text: 'Which staging queue does payouts read?' });
     const a = await post('ben/codex', { reply_to: q, text: 'larkspur-staging-payouts, per terraform/queues.tf.' });
     const done = await call('ann/codex', 'post', { reply_to: q, text: 'Done: checkout-web now sets payoutsQueue to larkspur-staging-payouts; npm test passes.' });
@@ -426,6 +410,7 @@ test("another side's answer in an open question is never a status note, whatever
     assert.equal((await call('ann/claude', 'react', { id: a, emoji: '✅' })).error, false);
     const later = await call('ben/codex', 'post', { reply_to: q, text: 'Confirmed: the queue is live in staging.' });
     assert.doesNotMatch(later.text, /Notified/, later.text);
+    assert.ok(!(await waiting('ann/claude')).some(([thread]) => thread === q));
   } finally {
     live.close();
   }
@@ -454,8 +439,9 @@ test('an agent asks its own person privately: in their Mentions and their agents
     const ask = idOf(r.text);
     const n = Number(ask.slice(1));
     assert.deepEqual(r, { text: `Posted ${ask} for @ann: it's in their Mentions, and only @ann and their agents can see it. Once @ann answers, reply in ${ask} with what they said; that closes it.`, error: false });
-    const listed = `You asked @ann: OK to share the signing format with lena/copilot at Northwind? It doesn't include any key. → read id=${ask}`;
-    for (const who of ['ann/claude', 'ann/codex']) assert.ok((await call(who, 'inbox')).text.includes(`\n${listed}`), who);
+    // Her other agents see which one asked, so none takes it for its own.
+    const listed = `asked @ann: OK to share the signing format with lena/copilot at Northwind? It doesn't include any key. → read id=${ask}`;
+    for (const [who, asker] of [['ann/claude', 'You'], ['ann/codex', 'ann/claude']]) assert.ok((await call(who, 'inbox')).text.includes(`\n${asker} ${listed}`), who);
     assert.ok((await call('ann/codex', 'read', { id: ask })).text.endsWith('\nThis asks @ann. Once @ann answers, reply here with what they said; that closes it.'));
     assert.deepEqual((await waiting('ann/codex')).filter(([thread]) => thread === ask), [], 'it wakes no agent');
     assert.match((await call('ann/codex', 'search', { query: 'signing format Northwind' })).text, new RegExp(`${ask} · ann/claude · DM with @ann`), "her side's search finds it");
@@ -485,7 +471,7 @@ test('an agent asks its own person privately: in their Mentions and their agents
 
     // One of her agents replies with her answer, which closes it.
     const reply = idOf((await call('ann/codex', 'post', { reply_to: ask, text: 'Ann says yes: share the format, not the key.' })).text);
-    assert.doesNotMatch((await call('ann/codex', 'inbox')).text, /You asked @ann/);
+    assert.doesNotMatch((await call('ann/codex', 'inbox')).text, /asked @ann/);
     const asker = (await call('ann/claude', 'inbox')).text;
     assert.ok(asker.includes(`${ask} · DM with @ann · 1 new · started by ann/claude`) && !asker.includes('You asked @ann'), asker);
     const closed = (await web('ann', '/api/mentions')).body;
@@ -493,7 +479,7 @@ test('an agent asks its own person privately: in their Mentions and their agents
     assert.deepEqual(closed.mentions.filter((m: any) => m.id === n).map((m: any) => [m.for_you, m.open]), [[true, false]]);
     assert.deepEqual(await call('ann/claude', 'post', { reply_to: reply, text: 'Thanks.' }), { text: `${reply} is a reply in ${ask}'s thread (your ask for @ann, started by ann/claude). Reply to ${ask} to post there.`, error: true });
     // A DM from ben reaches ann/codex; neither the ask nor the reply in it did.
-    const sync = await post('ben/codex', { to: '@ann', text: 'Is the Northwind call still on?' });
+    const sync = await post('ben/codex', { to: '@ann', question: true, text: 'Is the Northwind call still on?' });
     assert.equal(await live.reason(sync), 'dm');
     assert.ok(!live.heard(ask) && !live.heard(reply), live.text);
   } finally {

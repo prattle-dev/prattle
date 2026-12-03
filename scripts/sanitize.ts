@@ -107,7 +107,6 @@ const PUBLIC: Plan = {
     'search::tests::typed_filters',
     'search::tests::snippets',
     'events::tests::notices_round_trip_and_stay_small',
-    'tools::tests::success_reports',
     'search::tests::web_queries',
     'core::tests::head_and_tail_lines',
     'client::tests::watch_skips_reads_its_person_and_builds_the_notification',

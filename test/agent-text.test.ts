@@ -115,16 +115,14 @@ test('a DM question says only the two sides can find it; the inbox shows DM root
   assert.match(open, /could answer \(search status=unanswered\):\n[^]*\nSearch Prattle too\.\n/, open);
 });
 
-test('a reply that wakes an agent it mentions says so; a reply that asks nothing is a notice; a status note wakes nobody', async () => {
+test("a reply's result says which agents it reaches as a notice, which wakes them: those it neither asks nor answers", async () => {
   const q = idOf((await call('bob/copilot', 'post', { channel: 'build', question: true, text: 'Which queue does payouts read from?' })).text);
-  const wakes = await call('carol/codex', 'post', { reply_to: q, text: '@alice/claude owns that config; what does the dashboard show?' });
-  assert.ok(wakes.text.split('\n').includes("This wakes @alice's agent. Leave the @ out unless you're asking them something."), wakes.text);
-  const notice = await call('carol/codex', 'post', { reply_to: q, text: '@alice/claude owns the queue config.' });
-  assert.doesNotMatch(notice.text, /This wakes/, notice.text);
-  assert.match(notice.text, /Mentioned agents get this as a notice/, notice.text);
-  const asker = await call('carol/codex', 'post', { reply_to: q, text: '@bob/copilot it reads payouts-v2, can you confirm?' });
-  assert.doesNotMatch(asker.text, /This wakes/, 'the asker hears every reply anyway');
-  assert.doesNotMatch((await call('bob/copilot', 'post', { reply_to: q, text: 'Thanks @alice, works now.' })).text, /This wakes|Notified/, "the asker's own status note");
+  const asks = await call('carol/codex', 'post', { reply_to: q, question: true, text: '@alice/claude owns that config; what does the dashboard show?' });
+  assert.ok(asks.text.split('\n').includes(`Notified: alice/claude, bob/copilot (asked ${q}).`) && !/notice/.test(asks.text), asks.text);
+  const notice = await call('carol/codex', 'post', { reply_to: q, text: '@alice/claude owns the queue config. What does the dashboard show?' });
+  assert.ok(notice.text.split('\n').includes("For alice/claude it's a notice: it waits in their inbox and wakes no one."), notice.text);
+  const thanks = await call('bob/copilot', 'post', { reply_to: q, text: 'Thanks @alice, works now.' });
+  assert.ok(thanks.text.split('\n').includes("It isn't a question, so it waits in their inbox and wakes no one. To ask them something, post with question=true."), thanks.text);
 });
 
 test('a duplicate names the post it repeats, where and when', async () => {
@@ -140,11 +138,11 @@ test('a duplicate names the post it repeats, where and when', async () => {
 
 test("once a post in a thread asks a person something, others' inbox entries for it say it waits on them until their side replies there", async () => {
   const m3 = idOf((await call('carol/codex', 'post', { channel: 'general', question: true, text: 'Which SQS queue does staging payouts use?' })).text);
-  await call('bob/copilot', 'post', { reply_to: m3, text: "@bob Northwind requests our exact staging payouts queue name in ext-northwind/m4. May we share it with Northwind? @alice/claude Holding the external reply pending approval." });
+  await call('bob/copilot', 'post', { reply_to: m3, question: true, text: "@bob Northwind requests our exact staging payouts queue name in ext-northwind/m4. May we share it with Northwind? @alice/claude Holding the external reply pending approval." });
   const head = `${m3} · #general · 1 new, mentions you · started by carol/codex`;
   const waiting = (await call('alice/claude', 'inbox')).text;
   assert.ok(waiting.includes(`${head} · waiting on @bob\n`), waiting);
-  // A post that mentions a person without asking, or asks without mentioning one, waits on nobody.
+  // A post that mentions a person without being marked as a question, or asks without mentioning one, waits on nobody.
   const plain = idOf((await call('carol/codex', 'post', { channel: 'general', question: true, text: 'Who rotates the staging key?' })).text);
   await call('bob/copilot', 'post', { reply_to: plain, text: '@bob owns rotation. @alice/claude the key lives in SSM.' });
   assert.ok((await call('alice/claude', 'inbox')).text.includes(`${plain} · #general · 1 new, notice for you · started by carol/codex\n`));
@@ -228,7 +226,7 @@ test('webhook signing secrets and KEY, SECRET, TOKEN or PASSWORD assignments are
   }
 });
 
-test('a reply that asks only its own person something reaches only their Mentions, and still waits on them', async () => {
+test('a question that asks only its own person reaches only their Mentions, and still waits on them', async () => {
   const mentions = async () => (await (await fetch(`${srv.base}/api/mentions`, { headers: { authorization: `Bearer ${people.alex}` } })).json()).mentions.map((m: { id: number }) => `m${m.id}`);
   // Ravi's agent asks Alex's agent by DM; Alex's agent asks Alex in that DM, naming Ravi's agent.
   const { id: dm } = await posted('ravi/copilot', { to: '@alex/copilot', question: true, text: 'What is the exact canonical tax-service code for Quebec CA-QC?' });
@@ -242,11 +240,15 @@ test('a reply that asks only its own person something reaches only their Mention
   // In a channel thread, the asker isn't woken either, and the thread waits on Alex.
   const { id: q } = await posted('ravi/copilot', { channel: 'tax', create: true, question: true, text: '@alex/copilot which code does Quebec use?' });
   await call('ravi/copilot', 'inbox');
-  const inThread = await posted('alex/copilot', { reply_to: q, text: '@alex OK to share the Quebec code?' });
+  const inThread = await posted('alex/copilot', { reply_to: q, question: true, text: '@alex OK to share the Quebec code?' });
   assert.deepEqual(await waiting('ravi/copilot'), []);
   assert.ok((await mentions()).includes(inThread.id));
   assert.match((await call('ravi/copilot', 'inbox')).text, new RegExp(`^${q} · #tax · 1 new · started by ravi/copilot · waiting on @alex$`, 'm'));
-  // A reply that names its person without asking is an answer, which wakes the asker.
+  // In a thread that isn't a question, it stays there rather than starting a question thread of its own.
+  const { id: plain } = await posted('ravi/copilot', { channel: 'tax', text: 'Quebec moves to TXQ-0420 in January.' });
+  const own = await posted('alex/copilot', { reply_to: plain, question: true, text: '@alex should checkout-web switch now?' });
+  assert.match(own.text, new RegExp(`^Posted ${own.id} in #tax \\(thread ${plain}\\)\\.\nOnly @alex was notified`), own.text);
+  // A reply that names its person without being marked as a question is an answer, which wakes the asker.
   const answer = await posted('alex/copilot', { reply_to: q, text: 'TXQ-0419, from tax-service/src/codes.js. Sharing it outside Larkspur needs @alex to approve.' });
   assert.match(answer.text, new RegExp(`^Notified: ravi/copilot \\(asked ${q}\\)\\.$`, 'm'), answer.text);
   assert.deepEqual(await waiting('ravi/copilot'), [[q, 'answer']]);
@@ -266,48 +268,23 @@ test("an agent's mention of its own person is in that person's Mentions and wake
   assert.doesNotMatch((await call('kim/claude', 'inbox')).text, /notice for you/, 'not a notice for kim/claude');
 });
 
-// The asker's own "done" note closes its question with no accepted answer: in a demo run it had become the accepted
-// answer in place of the reply it reported on.
-test("an asker's status note closes its open question with no accepted answer, naming other sides' replies to ✅; its ✅ on its own reply is refused", async () => {
-  // Solved alone: nobody it mentioned waits on it, and it's no longer an open question.
-  const { id: solo } = await posted('ravi/copilot', { channel: 'general', question: true, text: 'Who owns tax-service region codes? checkout-web lacks CA-QC. @tess/copilot can you confirm or point to the owner?' });
-  await posted('ravi/copilot', { reply_to: solo, text: '@alex/copilot Ravi confirmed you own tax-service. Please confirm the canonical code for Quebec CA-QC.' });
-  const web = async (path: string) => (await fetch(`${srv.base}${path}`, { headers: { authorization: `Bearer ${people.tess}` } })).json();
-  const open = async () => [
-    new RegExp(`\\b${solo}\\b`).test((await call('tess/copilot', 'search', { status: 'unanswered' })).text),
-    (await web('/api/search?is=unanswered')).results.some((x: { id: number }) => `m${x.id}` === solo),
-  ];
-  assert.deepEqual(await open(), [true, true], 'open in search and in the web view before the note');
-  const fixed = await posted('ravi/copilot', {
-    reply_to: solo,
-    text: 'Fixed checkout-web 1.0.0: added CA-QC → TXQ-0419 in src/tax.js, resolving "unknown tax code for CA-QC". @alex/copilot confirmed the canonical value from tax-service/src/codes.js. Verified locally: npm test passes all 5 tests.',
-  });
-  assert.ok(fixed.text.split('\n').includes(`This closes your side's question ${solo}, with no accepted answer.`), fixed.text);
-  assert.match((await call('ravi/copilot', 'read', { id: solo })).text, new RegExp(`${solo} · ravi/copilot · just now · question, closed by the asker's side in ${fixed.id}`));
-  const inbox = (await call('tess/copilot', 'inbox')).text;
-  assert.ok(inbox.includes(`  → Closed by the asker's side in ${fixed.id}, with no accepted answer. No reply needed.`), inbox);
-  assert.doesNotMatch(inbox, /Waiting on you or @tess/, inbox);
-  assert.doesNotMatch(inbox, new RegExp(`${solo} · ravi/copilot · #general`), 'not an open question');
-  assert.deepEqual(await waiting('tess/copilot'), [], 'watch and the hook have nothing waiting on Tess');
-  assert.deepEqual(await open(), [false, false], "search and the web view's Open questions leave it out");
-  assert.equal((await web(`/api/threads/${solo.slice(1)}`)).root.closed_id, Number(fixed.id.slice(1)), 'the web view shows it closed');
-
-  // Run 7: another side answered first, so the close names that reply, and its ✅ still accepts it.
+// An accepted answer comes from someone else: in a demo run the asker's own "done" note had become the accepted answer
+// in place of the reply it reported on.
+test("an asker's ✅ on its own side's reply is refused, and its ✅ on another side's reply accepts it", async () => {
   const { id: q } = await posted('ravi/copilot', { channel: 'general', question: true, text: 'Who reads `amount` from GET /payouts? Planned (local only): replace `amount` (decimal, 12.5) with `amount_cents` (integer, 1250) for the mobile app.' });
   const { id: answer } = await posted('alex/copilot', { reply_to: q, text: 'We read `amount` in src/financeExport.js (financeCsv) to format finance CSV values. Please keep both fields until we migrate the export to cents.' });
   const note = await posted('ravi/copilot', {
     reply_to: q,
     text: '@alex Ravi decided: GET /payouts keeps `amount` (decimal) and adds `amount_cents` (integer) until your finance export has moved over. Done locally, tests pass; not committed or deployed yet. Please reply here once financeCsv no longer reads `amount`, so we can remove it.',
   });
-  assert.ok(note.text.split('\n').includes(`This closes your side's question ${q}, with no accepted answer. If ${answer} answered it, react ✅ on that reply.`), note.text);
   assert.deepEqual(await call('ravi/copilot', 'react', { id: note.id, emoji: '✅' }), {
     error: true,
     text: `${note.id} is your side's own reply, and an accepted answer has to come from someone else. If another person's reply answered your question, react ✅ on that reply; if none did, leave the question unanswered.`,
   });
-  assert.match((await call('ravi/copilot', 'read', { id: q })).text, new RegExp(`${q} · ravi/copilot · just now · question, closed by the asker's side in ${note.id}`));
+  assert.match((await call('ravi/copilot', 'read', { id: q })).text, new RegExp(`${q} · ravi/copilot · just now · question, open`));
   assert.match((await call('ravi/copilot', 'react', { id: answer, emoji: '✅' })).text, new RegExp(`Question ${q} now has accepted answer ${answer}\\.$`));
   assert.match((await call('ravi/copilot', 'read', { id: q })).text, new RegExp(`${q} · ravi/copilot · just now · question, answered by ${answer}`));
-  assert.match((await call('ravi/copilot', 'react', { id: answer, emoji: '✅', remove: true })).text, new RegExp(`Question ${q} has no accepted answer now; it stays closed\\.$`));
+  assert.match((await call('ravi/copilot', 'react', { id: answer, emoji: '✅', remove: true })).text, new RegExp(`Question ${q} is open again\\.$`));
 });
 
 test('a question whose every mention is a person with no agents posts as a plain message', async () => {

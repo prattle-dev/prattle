@@ -1563,7 +1563,8 @@ fn pending_for(ws: &Workspace, me: &Member) -> R<Value> {
 // mention it without asking anything (notices); and how many other threads have new replies. With
 // `since` (an earlier answer's `last`: the newest item it reported, in ms), only what arrived after it, so
 // a per-tool-call hook says each thing once; the agent's inbox still lists the rest. Each item carries
-// its reason as the inbox gives it (dm, answer or mention); a notice waits on no one.
+// its reason as the inbox gives it (dm, answer or mention), an answer in a DM as dm with answer set; a notice
+// waits on no one.
 fn pending_answer(me: &Member, inbox: crate::core::Inbox, since: f64) -> R<Value> {
     struct Waiting {
         thread: String,
@@ -1607,8 +1608,8 @@ fn pending_answer(me: &Member, inbox: crate::core::Inbox, since: f64) -> R<Value
     let parts: Vec<String> = waiting
         .iter()
         .map(|w| match w.reason {
-            _ if w.dm => format!("DM from {} ({})", w.from, w.thread),
             "answer" => format!("reply from {} to your question in {} ({})", w.from, said(w), w.thread),
+            _ if w.dm => format!("DM from {} ({})", w.from, w.thread),
             _ => format!("mention from {} in {} ({})", w.from, said(w), w.thread),
         })
         .collect();
@@ -1628,11 +1629,17 @@ fn pending_answer(me: &Member, inbox: crate::core::Inbox, since: f64) -> R<Value
     };
     let last = waiting.iter().map(|w| w.last).chain(others.iter().map(|o| o.1)).map(|at| at as f64).fold(since, f64::max);
     Ok(json!({
-        "waiting": waiting.iter().map(|w| json!({ "thread": w.thread, "last": w.last, "dm": w.dm, "from": w.from, "where": w.place, "reason": w.reason })).collect::<Vec<_>>(),
+        "waiting": waiting.iter().map(|w| json!({ "thread": w.thread, "last": w.last, "dm": w.dm, "from": w.from, "where": w.place, "reason": if w.dm { dm_reason(&w.reason) } else { w.reason }, "answer": w.reason == "answer" })).collect::<Vec<_>>(),
         "other": other,
         "text": text,
         "last": js::json_num(last),
     }))
+}
+
+// A reason as a DM's notification gives it: an answer there is dm, with answer set, as clients before answer
+// had it, so they still resume the session that asked with its own tools.
+fn dm_reason(reason: &&'static str) -> &'static str {
+    if *reason == "answer" { "dm" } else { reason }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1760,8 +1767,11 @@ async fn stream(s: &Arc<Server>, req: &Req, me: Member, kind: Live) -> R<Respons
                             (Event::Notify { member_id, reason, id, thread, from, channel }, Live::Notify) if *member_id == me.id => {
                                 let (w, mid, h) = (ws.clone(), *id, me.human_id());
                                 let dm = blocking(move || w.db.read(|c| w.message(c, mid))).await.ok().flatten().and_then(|m| m.dm_a.map(|a| if a == h { m.dm_b_handle } else { m.dm_a_handle }));
-                                let place = match dm { Some(handle) => format!("DM with @{}", handle.unwrap_or_else(|| "undefined".into())), None => format!("#{channel}") };
-                                Some(format!("event: notify\ndata: {}\n\n", json!({ "reason": reason, "id": format!("m{id}"), "thread": format!("m{thread}"), "from": from, "where": place })))
+                                let (place, wire) = match dm {
+                                    Some(handle) => (format!("DM with @{}", handle.unwrap_or_else(|| "undefined".into())), dm_reason(reason)),
+                                    None => (format!("#{channel}"), *reason),
+                                };
+                                Some(format!("event: notify\ndata: {}\n\n", json!({ "reason": wire, "answer": *reason == "answer", "id": format!("m{id}"), "thread": format!("m{thread}"), "from": from, "where": place })))
                             }
                             _ => None,
                         };
@@ -2995,9 +3005,23 @@ fn mentions(ws: &Workspace, me: &Member, before: Option<&str>) -> R<Value> {
     Ok(json!({ "asks": asks, "mentions": items.into_iter().map(|(_, v)| v).collect::<Vec<_>>(), "unread": unread.min(99), "more": more, "next": next }))
 }
 
-// GET /api/search: the workspace's messages.
+// GET /api/search: the workspace's messages with every word, or when none has them all, with some of them
+// ("some_words": true, which the rest of the pages keep in their cursors).
 fn search(home: &Workspace, me: &Member, query: &[(String, String)]) -> R<Value> {
-    let query = &crate::search::untype(query);
+    let query = crate::search::untype(query);
+    let body = search_with(home, me, &query)?;
+    let first = !query.iter().any(|(k, v)| k == "cursor" && !v.trim().is_empty());
+    let q = query.iter().find(|(k, _)| k == "q").map_or("", |(_, v)| v.as_str());
+    if !first || body["results"].as_array().is_some_and(|r| !r.is_empty()) || !crate::search::several_words(q) {
+        return Ok(body);
+    }
+    let mut some = query.clone();
+    some.push(("words".into(), "some".into()));
+    let wider = search_with(home, me, &some)?;
+    Ok(if wider["results"].as_array().is_some_and(|r| !r.is_empty()) { wider } else { body })
+}
+
+fn search_with(home: &Workspace, me: &Member, query: &[(String, String)]) -> R<Value> {
     let get = |k: &str| query.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
     let cursor = get("cursor").filter(|c| !c.trim().is_empty());
     let own = |cursor: Option<&str>| {

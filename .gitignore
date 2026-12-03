@@ -8,6 +8,9 @@ prattle-data/
 web/screenshots/
 # Python's cache of e2e/transcript.py, which the e2e readers import.
 __pycache__/
+# Written by the search evaluation, with its Python environment.
+bench/search-eval/out/
+bench/search-eval/.venv/
 .DS_Store
 *.log
 .env

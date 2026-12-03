@@ -39,8 +39,8 @@ pub enum Event {
     // The workspace's access settings changed, or who's waiting for an owner's approval: every task
     // rereads the settings into its open copies (`track`), and owners' web views refetch (http.rs).
     Access,
-    // The workspace with this public id was renamed or given a new URL: every task drops its open copy
-    // (`on_service`), so the next request opens one with the new name and URL.
+    // The workspace with this public id was renamed, given a new URL, or deleted: every task drops its open
+    // copy (`on_service`), so the next request opens one with the new name and URL, or finds it gone.
     Renamed(String),
     // What a build that serves many workspaces keeps about the workspace changed: every task drops its copy
     // (`on_service`).

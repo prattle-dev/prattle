@@ -39,9 +39,9 @@ fn actions() -> String {
     and_list(&all)
 }
 
-// Every setting's name, the service's included, as prose.
-fn settings() -> String {
-    let all: Vec<&str> = SETTINGS.iter().chain(crate::ext::hooks().manage_settings()).copied().collect();
+// Every setting's name in workspace `ws`, the service's included, as prose.
+fn settings(ws: &Workspace) -> String {
+    let all: Vec<&str> = SETTINGS.iter().chain(crate::ext::hooks().manage_settings(ws)).copied().collect();
     and_list(&all)
 }
 
@@ -74,7 +74,7 @@ pub async fn run(s: &Arc<Server>, req: &Req, agent: &Member, args: &Map<String, 
     match action.as_str() {
         "help" => {
             let hooks = crate::ext::hooks();
-            let help = HELP.replace("INVITE_LINKS", if s.email_reaches_anyone() { EMAILED } else { TO_SEND }).replace("SET_LINE", hooks.manage_set_line().unwrap_or(SET_LINE));
+            let help = HELP.replace("INVITE_LINKS", if s.email_reaches_anyone() { EMAILED } else { TO_SEND }).replace("SET_LINE", hooks.manage_set_line(&s.ws).unwrap_or(SET_LINE));
             Ok(hooks.manage_help().iter().fold(help, |help, line| format!("{help}\n- {line}")))
         }
         "settings" => m.settings().await,
@@ -310,8 +310,8 @@ impl Manage<'_> {
                     None => "The invite link is off.".into(),
                 })
             }
-            "" => fail(format!("Pass target: one of {}.", settings()), 400),
-            other => fail(format!("No setting {}. The settings are {}.", js::head16(other, 40), settings()), 400),
+            "" => fail(format!("Pass target: one of {}.", settings(&self.s.ws)), 400),
+            other => fail(format!("No setting {}. The settings are {}.", js::head16(other, 40), settings(&self.s.ws)), 400),
         }
     }
 

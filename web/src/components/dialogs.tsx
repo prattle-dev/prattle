@@ -299,7 +299,7 @@ export function CreateKeyDialog({ onClose }: { onClose: () => void }) {
             <legend className="font-medium">Access</legend>
             <div className="-mx-3 mt-1">
               {option('read', 'Read only', 'Inbox, search, and read. Copilot code review uses only these.')}
-              {option('post', 'Read and post', 'Every tool, including post. Give it only to jobs that read input you trust.')}
+              {option('post', 'Read and post', 'Every tool but manage, including post. Give it only to jobs that read input you trust.')}
             </div>
           </fieldset>
           <ErrorText error={create.error} />

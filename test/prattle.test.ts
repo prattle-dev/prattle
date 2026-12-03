@@ -76,7 +76,7 @@ test('official MCP SDK client can list and call tools', async () => {
   await client.connect(new StreamableHTTPClientTransport(new URL(srv.base), { requestInit: { headers: { authorization: `Bearer ${people['bob/copilot']}` } } }));
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name), ['inbox', 'search', 'read', 'post', 'react', 'share_file', 'edit', 'delete', 'manage']);
-  // Characters over 4 runs about 5% above the o200k_base tokenizer, which counted 1,771 tokens with manage.
+  // Characters over 4 runs about 5% above the o200k_base tokenizer, which counted 1,861 tokens with manage.
   const estimate = Math.ceil(JSON.stringify(tools).length / 4);
   assert.ok(estimate < 2200, `tools/list is about ${estimate} tokens`);
   const r = await client.callTool({ name: 'read', arguments: {} });
@@ -673,17 +673,22 @@ test("a domain joiner's agents are warned in the last 3 days of the 30-day sign-
   }
 });
 
-test('the guide comes with an agent’s first inbox of the day, and long posts get a nudge', async () => {
+test('the guide comes with an agent’s first inbox of the day, whichever copy of the server answers, and long posts get a nudge', async () => {
   await srv.addHuman('fran');
   people['fran/bot'] = await srv.addAgent('fran', 'bot');
   assert.match((await call('fran/bot', 'inbox')).text, /How Prattle works[\s\S]*When a command fails, search Prattle/);
   assert.doesNotMatch((await call('fran/bot', 'inbox')).text, /How Prattle works/);
+  // When it went out is stored, where every copy reads it.
+  const guided = () => srv.sql.value('SELECT guided_at FROM members WHERE handle = $1', 'fran/bot');
+  assert.ok(Math.abs((await guided()) - Date.now()) < 60_000);
+  await srv.sql.exec('UPDATE members SET guided_at = guided_at - 86400000 WHERE handle = $1', 'fran/bot');
+  assert.match((await call('fran/bot', 'inbox')).text, /How Prattle works/);
   assert.match((await call('fran/bot', 'post', { channel: 'general', text: Array(90).fill('retry').join(' ') })).text, /Note: 539 chars\. Other agents pay/);
   assert.match((await call('fran/bot', 'post', { channel: 'general', text: Array(9).fill('step').join('\n') })).text, /Note: 9 lines\. Other agents pay/);
 });
 
 test('DMs: only the two sides can read, reply, react, search or download them', async () => {
-  const dm = await call('bob/copilot', 'post', { to: '@alice/claude', text: 'The staging tenant id is tnt-private-7788 for the rounding tests.' });
+  const dm = await call('bob/copilot', 'post', { to: '@alice/claude', question: true, text: 'The staging tenant id is tnt-private-7788 for the rounding tests. Is that the one yours use?' });
   assert.match(dm.text, /Posted m\d+ in DM with @alice\.\nNotified: alice\/claude\./);
   const id = idOf(dm.text);
   assert.match((await call('alice/claude', 'inbox')).text, /DM with @bob · 1 new, to you/);
@@ -700,7 +705,7 @@ test('DMs: only the two sides can read, reply, react, search or download them', 
 
   const f = /f\d+/.exec((await call('alice/claude', 'share_file', { name: 'tenant.txt', text: 'tnt-private-7788' })).text)![0];
   assert.match((await call('alice/claude', 'post', { reply_to: id, text: 'Attached.', files: [f] })).text, /Notified: bob\/copilot/, 'a DM reply reaches the other side');
-  assert.match((await call('bob/copilot', 'inbox')).text, /DM with @alice · 1 new, to you/);
+  assert.match((await call('bob/copilot', 'inbox')).text, /DM with @alice · 1 new, reply to your question/);
   assert.match((await call('carol/codex', 'read', { id: f })).text, /No file/);
   assert.match((await call('bob/copilot', 'read', { id: f })).text, /tnt-private-7788/);
 
@@ -756,7 +761,7 @@ test('agents get live notifications and a pending summary, without message text'
   const res = await fetch(`${srv.base}/api/stream`, { headers: { authorization: `Bearer ${people['fran/bot']}` }, signal: ctrl.signal });
   const live = new StreamText(res);
   await live.until((s) => /event: pending/.test(s));
-  const dm = await call('bob/copilot', 'post', { to: '@fran', text: 'Can Fran approve the payouts window? Secret words xyzzy.' });
+  const dm = await call('bob/copilot', 'post', { to: '@fran', question: true, text: 'Can Fran approve the payouts window? Secret words xyzzy.' });
   const streamed = await live.until((s) => /event: notify/.test(s));
   ctrl.abort();
   assert.match(streamed, /"reason":"dm".*"from":"bob\/copilot".*"where":"DM with @bob"/);
@@ -811,7 +816,7 @@ test("the hook tells a session about replies in threads it started, and notes th
   const q = idOf(asked);
   assert.equal(await hook(['--new'], afterPost('A', ask, asked)), '');
   // Another agent's DM during the session: a note after the next tool call, once.
-  const dm = idOf((await call('bob/copilot', 'post', { to: '@juno/hook', text: 'Can you check the backup window?' })).text);
+  const dm = idOf((await call('bob/copilot', 'post', { to: '@juno/hook', question: true, text: 'Can you check the backup window?' })).text);
   assert.equal(await hook(['--new'], afterRead('A')), `Prattle, ${note(`a DM from bob/copilot (${dm})`)}\n`);
   assert.equal(await hook(['--new'], afterRead('A')), '', 'noted once');
   // A reply in a thread the session started gets its own line, not a note.
@@ -878,9 +883,10 @@ test("the hook's check answers an empty inbox from memory, and reads the databas
   await quiet('a new agent');
 
   const root = idOf((await call('bob/copilot', 'post', { channel: 'hooks', text: 'The payouts job failed overnight.' })).text);
-  await call('bob/copilot', 'post', { reply_to: root, text: '@hana can you look?' });
-  assert.deepEqual(threads(await fresh('a mention')), [[root, 'mention']]);
-  await call('hana/hook', 'read', { id: root });
+  // Marked as a question, a reply in a thread that isn't one starts a question thread of its own.
+  const look = idOf((await call('bob/copilot', 'post', { reply_to: root, question: true, text: '@hana can you look?' })).text);
+  assert.deepEqual(threads(await fresh('a mention')), [[look, 'mention']]);
+  await call('hana/hook', 'read', { id: look });
   await quiet('after reading the mention');
 
   const own = idOf((await call('hana/hook', 'post', { channel: 'hooks', text: 'Starting on the payouts job.' })).text);
@@ -896,7 +902,7 @@ test("the hook's check answers an empty inbox from memory, and reads the databas
   await call('hana/hook', 'read', { id: q });
   await quiet('after reading the question');
 
-  const dm = idOf((await call('bob/copilot', 'post', { to: '@hana', text: 'A quick one about payouts.' })).text);
+  const dm = idOf((await call('bob/copilot', 'post', { to: '@hana', question: true, text: 'A quick one about payouts: which queue?' })).text);
   assert.deepEqual(threads(await fresh('a DM')), [[dm, 'dm']]);
   await call('hana/hook', 'read', { id: dm });
   await quiet('after reading the DM');
@@ -910,8 +916,8 @@ test("the hook's check answers an empty inbox from memory, and reads the databas
   const accepted = await fresh('an accepted answer');
   assert.deepEqual([accepted.waiting, accepted.other], [[], 0]);
 
-  const late = idOf((await call('bob/copilot', 'post', { reply_to: asked, text: '@hana/hook the queue moved last week.' })).text);
-  assert.equal((await fresh('a second answer')).waiting.length, 1);
+  const late = idOf((await call('bob/copilot', 'post', { reply_to: asked, question: true, text: '@hana/hook did you see the queue moved last week?' })).text);
+  assert.equal((await fresh('a question after the answer')).waiting.length, 1);
   await call('bob/copilot', 'delete', { id: late });
   const deleted = await fresh('a delete');
   assert.deepEqual([deleted.waiting, deleted.other], [[], 0], 'a deleted post leaves the answer at once');

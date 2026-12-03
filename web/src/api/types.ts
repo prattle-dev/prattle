@@ -379,7 +379,7 @@ export type SearchSort = 'relevance' | 'recent';
 
 /**
  * GET /api/search's filters. Every word of `q` must match, stemmed, the last one as a prefix while it's
- * being typed. `from` is a person (with their agents) or one agent. `after` and `before` take the
+ * being typed; when no message has them all, messages with some of them match (`some_words`). `from` is a person (with their agents) or one agent. `after` and `before` take the
  * viewer's local day boundaries as ISO times with an offset; `before` is exclusive.
  */
 export interface SearchFilters {
@@ -425,6 +425,8 @@ export interface SearchResponse {
   next_cursor: string | null;
   /** Exact up to 1,000; later pages repeat the first page's. */
   total_estimate: number;
+  /** No message has every word, so these have some of them, the ones with more of the words first. */
+  some_words?: boolean;
 }
 
 /** GET /api/files/:id/view: what the file viewer shows. */

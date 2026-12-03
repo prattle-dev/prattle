@@ -166,6 +166,8 @@ function Palette({ initial, onClose }: { initial: string; onClose: () => void })
   let placeholder = `Search ${session.workspace} or type a command…`;
   const messages = useSearch({ q: debounced }, searching);
   const hits = messages.data?.pages[0]?.results.slice(0, 5) ?? [];
+  // No message has every word, so these have some of them.
+  const some = !!messages.data?.pages[0]?.some_words;
   const link = useInviteLink(linkable);
 
   const done = (run: () => void) => () => {
@@ -239,7 +241,7 @@ function Palette({ initial, onClose }: { initial: string; onClose: () => void })
     const search: Item = { id: 'search-q', group: 'Search', label: <>Search messages for “{text.trim()}”</>, text: '', icon: icon(Search), hint: <CornerDownLeft size={14} aria-hidden className="text-faint" />, run: toSearch({ q: text.trim() }) };
     const found: Item[] = hits.map((h) => ({
       id: `m-${h.id}`,
-      group: 'Messages',
+      group: some ? 'Messages with some of the words' : 'Messages',
       label: <HitBody hit={h} compact />,
       text: '',
       icon: hitFile(h) ? <FileIcon file={hitFile(h)!} size="sm" /> : <Avatar handle={h.author.handle} kind={h.author.kind} size="sm" />,
@@ -262,6 +264,7 @@ function Palette({ initial, onClose }: { initial: string; onClose: () => void })
     members,
     me,
     hits,
+    some,
     link.data,
     session,
     place,

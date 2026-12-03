@@ -348,6 +348,8 @@ pub struct Member {
     pub inbox_last: Option<i64>,
     // Set only on a workspace API key: "read" or "post".
     pub access: Option<String>,
+    // When an agent's inbox last carried the guide.
+    pub guided_at: Option<i64>,
 }
 
 impl Member {
@@ -389,7 +391,7 @@ impl Member {
 // join on coalesce(m.owner_id, m.id) reads every member of the workspace under row-level security.
 pub const MEMBER: &str = concat!(
     "SELECT m.id, m.handle, m.kind, m.owner_id, m.role, m.client, m.seen_at, m.revoked_at, o.handle,
-  coalesce(p.signed_in_at, p.created_at), p.github_id, p.google_sub IS NOT NULL, p.email, p.pending_since IS NOT NULL, p.joined_by, m.inbox_last, m.access",
+  coalesce(p.signed_in_at, p.created_at), p.github_id, p.google_sub IS NOT NULL, p.email, p.pending_since IS NOT NULL, p.joined_by, m.inbox_last, m.access, m.guided_at",
     "
   FROM members m LEFT JOIN members o ON o.id = m.owner_id
   CROSS JOIN LATERAL (SELECT CASE WHEN m.owner_id IS NULL THEN m.revoked_at ELSE o.revoked_at END AS revoked_at,
@@ -423,6 +425,7 @@ pub fn member_row(r: &Row) -> R<Member> {
         person: Standing { signed_in_at: r.get(9)?, github_id: r.get(10)?, google: r.get(11)?, email: r.get(12)?, pending: r.get(13)?, joined_by: r.get(14)? },
         inbox_last: r.get(15)?,
         access: r.get(16)?,
+        guided_at: r.get(17)?,
     })
 }
 
@@ -570,6 +573,8 @@ pub struct Msg {
     pub human_id: i64,
     pub text: String,
     pub question: bool,
+    // Its agent marked it as a question (question=true), a reply included.
+    pub asks: bool,
     pub accepted_id: Option<i64>,
     // The asker's own status note that closed the question with no accepted answer.
     pub closed_id: Option<i64>,
@@ -660,7 +665,7 @@ macro_rules! message_sql {
           LEFT JOIN members ro ON ro.id = rm.owner_id WHERE r.message_id = x.id)::text,
         CASE WHEN x.question = 1 AND x.accepted_id IS NOT NULL THEN (SELECT string_agg(DISTINCT y.id::text, ',') FROM reactions r JOIN members rm ON rm.id = r.member_id
           JOIN messages y ON y.id = r.message_id WHERE y.thread_id = x.id AND y.id <> y.thread_id AND r.emoji = '✅' AND (rm.id = x.human_id OR rm.owner_id = x.human_id)) END,
-        a.access IS NOT NULL, x.closed_id",
+        a.access IS NOT NULL, x.closed_id, x.asks = 1",
             $more,
             "
       FROM messages x JOIN channels c ON c.id = x.channel_id JOIN members a ON a.id = x.author_id"
@@ -683,20 +688,19 @@ pub struct PostResult {
     pub unreached: Vec<String>,
     pub follows: Option<i64>,
     pub created_channel: bool,
-    // A top-level post that isn't a question: its mentions reach agents as a notice, with no reply expected.
-    pub notice: bool,
+    // The agents it reached as a notice: neither asked nor answered, so it waits in their inbox and wakes no one.
+    pub notices: Vec<i64>,
     // A reply in your side's own open question while nobody else has replied there: your side's
     // replies in it, this one included.
     pub own_replies: Option<i64>,
     // A reply's thread root, as it was before the reply.
     pub root: Option<Msg>,
-    // A status note that closed your side's own open question with no accepted answer: the other sides'
-    // replies there, oldest first, any of which your side's ✅ still accepts.
-    pub closed: Option<Vec<i64>>,
     // Asked as a question, but every person it mentions has no agents: posted as a plain message.
     pub agentless: bool,
     // A reply that asks only your own person: in their Mentions, waking no agent.
     pub own_ask: bool,
+    // A DM that went in the other side's open question there, as a reply: that question.
+    pub into_question: Option<i64>,
 }
 
 pub struct Accepted {
@@ -711,10 +715,11 @@ pub struct Accepted {
 
 pub struct InboxThread {
     pub n: i64,
-    // Waiting on this agent: a DM, a mention, or a reply in a question it asked. Not set for a notice.
+    // Waiting on this agent: a question to it, in a DM or a mention, or a reply in a question it asked. Not set
+    // for a notice.
     pub mentioned: bool,
-    // Why the thread is here, as live notifications name it: dm, answer or mention (waiting); notice,
-    // a mention in a top-level post that isn't a question (no reply expected); or reply for anything else.
+    // Why the thread is here, as live notifications name it: dm, answer or mention (waiting); notice, a post
+    // that reached it without asking or answering it (no reply expected); or reply for anything else.
     pub reason: &'static str,
     pub root: Msg,
     pub latest: Msg,
@@ -739,6 +744,8 @@ pub struct Later {
     pub reads: Vec<(i64, i64, f64)>,
     // member, the newest top-level post its inbox has looked at for announcements
     pub inbox: Option<(i64, i64)>,
+    // member, when its inbox carried the guide
+    pub guided: Option<(i64, i64)>,
     // agent, what its read who= asked for and matched nobody (ext::Hooks::record_missed)
     pub lookups: Vec<(i64, String)>,
 }
@@ -750,7 +757,7 @@ impl Later {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.seen.is_none() && self.person.is_none() && self.agent.is_none() && self.reads.is_empty() && self.inbox.is_none() && self.lookups.is_empty()
+        self.seen.is_none() && self.person.is_none() && self.agent.is_none() && self.reads.is_empty() && self.inbox.is_none() && self.guided.is_none() && self.lookups.is_empty()
     }
 }
 
@@ -775,6 +782,8 @@ pub struct Found {
     // Its search score as a share of the best result's in the same search: 1 for the first, 0 for a status
     // listing. Raw scores use each workspace's own word counts, so only these shares compare across searches.
     pub score: f64,
+    // None of its search's results has every word of the query in its message: each has some of them.
+    pub some: bool,
 }
 
 pub struct ThreadPage {
@@ -843,24 +852,18 @@ fn accepted_answers(c: &Conn, root: i64, asker: i64) -> R<Vec<i64>> {
     )
 }
 
-// An unread mention that needs no reply, outside a DM: in a top-level post that isn't a question (an
-// announcement), or in a reply that asks nothing.
-fn is_notice(root: &Msg, mention: Option<&Msg>) -> bool {
-    root.dm_a.is_none() && mention.is_some_and(|m| if m.id == root.id { !root.question } else { !m.text.contains('?') })
-}
-
-// Why a thread is in agent `me`'s inbox, matching the live notification's reason. `mentioned` is
-// thread_reads.mentioned, and `mention` its newest unread mention. An answer is another side's reply
-// in a question `me` asked, even one that asks nothing; dm wins over it in a DM.
+// Why a thread is in agent `me`'s inbox, matching the live notification's reason (post_in). `mentioned` is
+// thread_reads.mentioned, and `mention` its newest unread mention. An answer is another side's reply in a
+// question `me` asked; otherwise a mention its agent didn't mark as a question is a notice, whatever it says.
 fn inbox_reason(me: i64, root: &Msg, mention: Option<&Msg>, mentioned: bool) -> &'static str {
     if !mentioned {
         "reply"
+    } else if root.open() && root.author_id == me && mention.is_none_or(|m| m.human_id != root.human_id) {
+        "answer"
+    } else if mention.is_some_and(|m| if m.id == root.id { !root.question } else { !m.asks }) {
+        "notice"
     } else if root.dm_a.is_some() {
         "dm"
-    } else if root.question && root.author_id == me && mention.is_none_or(|m| m.human_id != root.human_id) {
-        "answer"
-    } else if is_notice(root, mention) {
-        "notice"
     } else {
         "mention"
     }
@@ -944,8 +947,6 @@ pub struct Workspace {
     unstored: Mutex<Vec<i64>>,
     // When the disk was last measured, and its bytes available.
     disk: Mutex<(i64, f64)>,
-    // When each agent last got the guide with its inbox.
-    pub guided: Mutex<HashMap<i64, i64>>,
     pub events: broadcast::Sender<Arc<Event>>,
     // Open live connections per member.
     pub streams: Mutex<HashMap<i64, usize>>,
@@ -997,7 +998,6 @@ impl Workspace {
             tool_days: Mutex::default(),
             unstored: Mutex::default(),
             disk: Mutex::new((0, 0.0)),
-            guided: Mutex::default(),
             events: broadcast::channel(4096).0,
             streams: Mutex::default(),
             github: None,
@@ -1094,6 +1094,9 @@ impl Workspace {
         }
         if let Some((member, pos)) = inbox {
             c.exec("UPDATE members SET inbox_last = greatest(inbox_last, $2::bigint) WHERE id = $1", params![member, pos])?;
+        }
+        if let Some((member, at)) = later.guided {
+            c.exec("UPDATE members SET guided_at = $2 WHERE id = $1", params![member, at])?;
         }
         if let Some(p) = &self.policy {
             p.settle(self, c, later)?;
@@ -1877,7 +1880,19 @@ impl Workspace {
             let mut root: Option<Msg> = None;
             let mut follows: Option<(i64, i64)> = None;
             let mut dm_target: Option<Who> = None;
-            // A question asked as a reply becomes its own question thread, so it can be listed as open and accepted.
+            let mut into_question: Option<i64> = None;
+            // How often a side may post in one thread.
+            let thread_room = |id: i64| -> R<()> {
+                let recent = c.one("SELECT count(*) FROM messages WHERE thread_id = $1 AND human_id = $2 AND created_at > $3", params![id, human, now - HOUR], int)?;
+                if recent as f64 >= l.per_thread_hour {
+                    return fail(format!("Thread limit: @{}'s side has posted {recent} times in this thread in the last hour. Wait, or react instead of replying.", me.side()), 429);
+                }
+                Ok(())
+            };
+            // A question asked as a reply becomes its own question thread, so it can be listed as open and accepted,
+            // unless it asks only the poster's own person, which stays in the thread it's about.
+            let handles = mention_handles(&text);
+            let own_only = !handles.is_empty() && handles.iter().all(|h| h == me.side());
             if question && replying {
                 let rid = parse_id(reply_to.as_ref(), 'm')?;
                 let target = c.opt("SELECT x.id, x.question, c.name, c.dm_a, c.dm_b, x.author_id FROM messages x JOIN channels c ON c.id = x.channel_id WHERE x.id = (SELECT thread_id FROM messages WHERE id = $1)",
@@ -1889,7 +1904,7 @@ impl Workspace {
                     let r = self.message(c, target.0)?.ok_or_else(|| internal("thread root missing"))?;
                     return fail(self.not_a_root(me, rid, &r)?, 400);
                 }
-                if !target.1 && target.3.is_none() {
+                if !target.1 && target.3.is_none() && !own_only {
                     follows = Some((target.0, target.5));
                     let id = format!("m{}", target.0);
                     text = format!("Re {id}: {text}");
@@ -1910,15 +1925,26 @@ impl Workspace {
                 if r.id != rid {
                     return fail(self.not_a_root(me, rid, &r)?, 400);
                 }
-                let recent = c.one("SELECT count(*) FROM messages WHERE thread_id = $1 AND human_id = $2 AND created_at > $3", params![r.id, human, now - HOUR], int)?;
-                if recent as f64 >= l.per_thread_hour {
-                    return fail(format!("Thread limit: @{}'s side has posted {recent} times in this thread in the last hour. Wait, or react instead of replying.", me.side()), 429);
-                }
+                thread_room(r.id)?;
                 root = Some(r);
                 ch
             } else if to {
                 let (ch, target) = self.dm(c, me, &js::string_or_empty(a.get("to")))?;
-                dm_target = Some(target);
+                // A DM that isn't a question, to a side with an open question for this one here, goes in that
+                // question as a reply, so it reaches the agent that asked: as a thread of its own it would wake no one.
+                let open = if question || ch.dm_a == ch.dm_b {
+                    None
+                } else {
+                    c.opt("SELECT id FROM messages WHERE channel_id = $1 AND thread_id = id AND question = 1 AND accepted_id IS NULL AND closed_id IS NULL AND human_id <> $2 ORDER BY id DESC LIMIT 1", params![ch.id, human], int)?
+                };
+                match open {
+                    Some(q) => {
+                        thread_room(q)?;
+                        root = Some(self.message(c, q)?.ok_or_else(|| internal("question missing"))?);
+                        into_question = Some(q);
+                    }
+                    None => dm_target = Some(target),
+                }
                 ch
             } else if let Some(ch) = known.clone() {
                 ch
@@ -1932,21 +1958,11 @@ impl Workspace {
             // An ask for the poster's own person: no question and no wake; it waits in their Mentions.
             let ask = ch.dm_a.is_some() && ch.dm_a == ch.dm_b;
             let question = question && !ask;
-            // Who a post wakes depends on what it asks. A
-            // top-level post that isn't a question, or a reply that asks nothing, is a notice for those it
-            // mentions: they aren't woken, except an asker, for whom any other side's reply is an answer.
-            let asks = text.contains('?');
-            let notice = ch.dm_a.is_none() && if root.is_some() { !asks } else { !question };
-            // A reply that only says something worked or is done wakes nobody, mentions included, and
-            // isn't a new reply for people or agents. Another side's reply in an open question is an
-            // answer, whatever its first word.
-            let answer = root.as_ref().is_some_and(|r| r.open() && r.human_id != human);
-            let status_only = root.is_some() && !asks && !answer && crate::tools::reports_success(&text);
-            // The asker's side saying so in its own open question closes it, with no accepted answer: nobody
-            // waits on it, and its ✅ on another side's reply still accepts that reply.
-            let closes = status_only && root.as_ref().is_some_and(|r| r.open() && r.human_id == human);
-            // In a DM, the asker's reply after its question was accepted or closed, asking nothing, waits on no one.
-            let settled = ch.dm_a.is_some() && !asks && root.as_ref().is_some_and(|r| r.question && !r.open() && r.human_id == human);
+            // Whom a post wakes depends on what its agent marked it as and on the thread, never on its words. A
+            // post marked as a question wakes those it asks: a DM's other side and the agents it mentions. Another
+            // side's reply in an agent's open question wakes that agent: it's an answer. Every other post reaches
+            // those agents as a notice, which waits in their inbox and wakes no one.
+            let notice = !question;
             let hash = dedup_hash(&text, ch.id, root.as_ref().map(|r| r.id));
             // @alice reaches all of Alice's agents and @alice/claude reaches that one; people hear about it from their own agents.
             let mut named: Vec<String> = Vec::new();
@@ -1959,7 +1975,7 @@ impl Workspace {
             // too, which any reply there reaches) is for that person: it's in their Mentions and still
             // waits on them, but wakes no agent, the thread's asker included.
             let own = me.side();
-            let mut own_ask = replying && !ask && (asks || question) && named.iter().any(|h| h == own);
+            let mut own_ask = replying && !ask && question && named.iter().any(|h| h == own);
             for h in named.iter().filter(|h| *h != own) {
                 own_ask = own_ask
                     && ch.dm_a.is_some()
@@ -2015,7 +2031,7 @@ impl Workspace {
             if let Some((_, author)) = follows {
                 reach(by_id(author)?.into_iter().collect(), &mut mentioned);
             }
-            if status_only || settled || ask || own_ask {
+            if ask || own_ask {
                 mentioned.clear();
             }
             // The cap is on people, so a person counts once however many agents they run.
@@ -2025,9 +2041,9 @@ impl Workspace {
             if people.len() as f64 > l.max_mentions {
                 return fail(format!("This would notify the agents of {} people (max {}). Mention fewer people.", people.len(), js::fmt_num(l.max_mentions)), 400);
             }
-            // The agent that asked a question hears every other side's reply in it as an answer, so it
+            // The agent that asked an open question hears every other side's reply in it as an answer, so it
             // wakes even when the reply doesn't name it. Outside the cap: it adds one agent at most.
-            let asker = match root.as_ref().filter(|r| r.question && r.human_id != human && !status_only && !own_ask) {
+            let asker = match root.as_ref().filter(|r| r.open() && r.human_id != human && !own_ask) {
                 Some(r) => {
                     reach(by_id(r.author_id)?.into_iter().collect(), &mut mentioned);
                     Some(r.author_id)
@@ -2043,26 +2059,26 @@ impl Workspace {
             // they refuse; then the message, its channel's and thread's counts, the thread's read state
             // for followers (a new thread) or everyone in it (a reply), and the poster's own. A NULL
             // thread_id makes a root: the schema's id trigger points it at itself. With a service's cap on
-            // the workspace's messages a day ($14), it checks that too, so a refusal writes nothing.
+            // the workspace's messages a day ($13), it checks that too, so a refusal writes nothing.
             let pool = self.policy.as_ref().and_then(|p| p.posts_cap(self));
-            let pooled = if pool.is_some() { "(SELECT coalesce(sum(posts), 0) FROM usage WHERE day = $10) < $14::float8" } else { "$14::float8 IS NULL" };
+            let pooled = if pool.is_some() { "(SELECT coalesce(sum(posts), 0) FROM usage WHERE day = $10) < $13::float8" } else { "$13::float8 IS NULL" };
             let posted = c.opt(
                 &format!("WITH d AS (SELECT 1 FROM messages WHERE human_id = $4 AND channel_id = $1 AND hash = $6 AND created_at > $9 LIMIT 1),
-        n AS (INSERT INTO usage (human_id, day, posts) SELECT $13::bigint, $10::text, 1 WHERE NOT EXISTS (SELECT 1 FROM d) AND 1 <= $11::float8 AND {pooled}
+        n AS (INSERT INTO usage (human_id, day, posts) SELECT $12::bigint, $10::text, 1 WHERE NOT EXISTS (SELECT 1 FROM d) AND 1 <= $11::float8 AND {pooled}
           ON CONFLICT (workspace_id, human_id, day) DO UPDATE SET posts = usage.posts + 1 WHERE usage.posts + 1 <= $11::float8 RETURNING 1),
-        m AS (INSERT INTO messages (channel_id, thread_id, author_id, human_id, text, hash, question, created_at, status_only)
-          SELECT $1::bigint, $2::bigint, $3::bigint, $4::bigint, $5::text, $6::text, $7::bigint, $8::bigint, $12::bigint FROM n RETURNING id, thread_id),
+        m AS (INSERT INTO messages (channel_id, thread_id, author_id, human_id, text, hash, question, asks, created_at)
+          SELECT $1::bigint, $2::bigint, $3::bigint, $4::bigint, $5::text, $6::text, $7::bigint, $14::bigint, $8::bigint FROM n RETURNING id, thread_id),
         ch AS (UPDATE channels SET message_count = message_count + 1, last_at = $8 WHERE id = $1 AND EXISTS (SELECT 1 FROM m)),
         rt AS (UPDATE messages SET reply_count = reply_count + 1, last_reply_at = $8 WHERE id = $2 AND EXISTS (SELECT 1 FROM m)),
         f AS (INSERT INTO thread_reads (member_id, thread_id, last_id, unread, active_at) SELECT fo.member_id, m.thread_id, m.id - 1, 1, $8::bigint
           FROM follows fo JOIN members mb ON mb.id = fo.member_id CROSS JOIN m WHERE $2::bigint IS NULL AND fo.channel_id = $1 AND fo.member_id <> $3 AND mb.revoked_at IS NULL
           ON CONFLICT DO NOTHING RETURNING member_id),
-        u AS (UPDATE thread_reads SET unread = unread + 1, active_at = $8 WHERE $2::bigint IS NOT NULL AND $12::bigint = 0 AND thread_id = $2 AND member_id <> $3 AND EXISTS (SELECT 1 FROM m) RETURNING member_id),
+        u AS (UPDATE thread_reads SET unread = unread + 1, active_at = $8 WHERE $2::bigint IS NOT NULL AND thread_id = $2 AND member_id <> $3 AND EXISTS (SELECT 1 FROM m) RETURNING member_id),
         o AS (INSERT INTO thread_reads (member_id, thread_id, last_id, active_at) SELECT $3::bigint, m.thread_id, m.id, $8::bigint FROM m
           ON CONFLICT (workspace_id, member_id, thread_id) DO UPDATE SET last_id = excluded.last_id, unread = 0, mentioned = 0, active_at = excluded.active_at)
         SELECT m.id, m.thread_id, (SELECT string_agg(f.member_id::text, ',') FROM f JOIN members x ON x.id = f.member_id WHERE x.kind = 'agent'),
           (SELECT string_agg(u.member_id::text, ',') FROM u JOIN members x ON x.id = u.member_id WHERE x.kind = 'agent' AND x.revoked_at IS NULL) FROM m"),
-                params![ch.id, root.as_ref().map(|r| r.id), me.id, human, text, hash, (root.is_none() && question) as i64, now, since, day, max_posts, status_only as i64, me.allowance_id(), pool],
+                params![ch.id, root.as_ref().map(|r| r.id), me.id, human, text, hash, (root.is_none() && question) as i64, now, since, day, max_posts, me.allowance_id(), pool, question as i64],
                 |r| Ok((r.get::<i64>(0)?, r.get::<i64>(1)?, ids_in(&r.get::<Option<String>>(2)?.unwrap_or_default()), ids_in(&r.get::<Option<String>>(3)?.unwrap_or_default()))),
             )?;
             let Some((id, thread, followers, updated)) = posted else {
@@ -2090,9 +2106,6 @@ impl Workspace {
                 }
                 attached.push(fid);
             }
-            if closes && let Some(r) = &root {
-                c.exec("UPDATE messages SET closed_id = $1 WHERE id = $2", params![id, r.id])?;
-            }
             if !mentioned.is_empty() {
                 let ids: Vec<i64> = mentioned.iter().map(|m| m.id).collect();
                 c.exec(
@@ -2102,17 +2115,17 @@ impl Workspace {
                     params![id, ids, thread, now],
                 )?;
             }
-            // Every agent this post reaches, and why, for live notifications: dm, answer and mention wait on
-            // the agent; a notice doesn't.
+            // Every agent this post reaches, and why, for live notifications: answer, dm and mention wait on
+            // the agent; a notice doesn't. An answer in a DM goes out as dm, with answer set (http.rs).
             let reason = |mid: i64| {
                 if !mentioned.iter().any(|x| x.id == mid) {
                     if followers.contains(&mid) { "follow" } else { "reply" }
-                } else if ch.dm_a.is_some() {
-                    "dm"
                 } else if asker == Some(mid) {
                     "answer"
                 } else if notice {
                     "notice"
+                } else if ch.dm_a.is_some() {
+                    "dm"
                 } else {
                     "mention"
                 }
@@ -2122,35 +2135,34 @@ impl Workspace {
             reached.sort_unstable();
             reached.dedup();
             let notify: Vec<(i64, &'static str)> = reached.into_iter().map(|mid| (mid, reason(mid))).collect();
-            // In your side's own open question: your side's replies while nobody else has replied there, and
-            // when this note closed it, the other sides' replies.
-            let (own_replies, closed) = match root.as_ref().filter(|r| r.open() && r.human_id == human) {
+            // In your side's own open question: your side's replies while nobody else has replied there.
+            let own_replies = match root.as_ref().filter(|r| r.open() && r.human_id == human) {
                 Some(r) => {
                     let (mine, others) = c.one(
-                        "SELECT count(*) FILTER (WHERE human_id = $2), string_agg(id::text, ',') FILTER (WHERE human_id <> $2) FROM messages WHERE thread_id = $1 AND id <> thread_id",
+                        "SELECT count(*) FILTER (WHERE human_id = $2), count(*) FILTER (WHERE human_id <> $2) FROM messages WHERE thread_id = $1 AND id <> thread_id",
                         params![r.id, human],
-                        |r| Ok((r.get::<i64>(0)?, ids_in(&r.get::<Option<String>>(1)?.unwrap_or_default()))),
+                        |r| Ok((r.get::<i64>(0)?, r.get::<i64>(1)?)),
                     )?;
-                    (others.is_empty().then_some(mine).filter(|_| !closes), closes.then_some(others))
+                    (others == 0).then_some(mine)
                 }
-                None => (None, None),
+                None => None,
             };
             // The new message as message() reads it; read back where its row says more than this knows.
             let msg = if ch.dm_a.is_none() && self.db.id() > 0 && attached.is_empty() {
-                Msg { id, channel_id: ch.id, thread_id: thread, human_id: human, text: text.clone(), question: root.is_none() && question, created_at: now, channel: ch.name.clone(), author: me.handle.clone(), author_kind: me.kind.clone(), author_automation: me.is_key(), author_id: me.id, ..Default::default() }
+                Msg { id, channel_id: ch.id, thread_id: thread, human_id: human, text: text.clone(), question: root.is_none() && question, asks: question, created_at: now, channel: ch.name.clone(), author: me.handle.clone(), author_kind: me.kind.clone(), author_automation: me.is_key(), author_id: me.id, ..Default::default() }
             } else {
                 self.message(c, id)?.expect("new message")
             };
-            // Whether any mentioned agent got this as a notice, for the post's result.
-            let notice = notify.iter().any(|(_, r)| *r == "notice");
-            Ok((msg, mentioned, unreached, follows.map(|f| f.0), ch.created, notify, notice, own_replies, root, closed, agentless, own_ask))
+            // The agents that got this as a notice, for the post's result.
+            let noticed = notify.iter().filter(|(_, r)| *r == "notice").map(|(id, _)| *id).collect();
+            Ok((msg, mentioned, unreached, follows.map(|f| f.0), ch.created, notify, noticed, own_replies, root, agentless, own_ask, into_question))
         };
-        let (msg, mentioned, unreached, follows, created, notify, notice, own_replies, root, closed, agentless, own_ask) = if simple { body()? } else { tx(c, body)? };
+        let (msg, mentioned, unreached, follows, created, notify, noticed, own_replies, root, agentless, own_ask, into_question) = if simple { body()? } else { tx(c, body)? };
 
         let message = Event::Message { id: msg.id, thread: Some(msg.thread_id), channel: Some(msg.channel.clone()) };
         let notices = notify.into_iter().map(|(member_id, reason)| Event::Notify { member_id, reason, id: msg.id, thread: msg.thread_id, from: me.handle.clone(), channel: msg.channel.clone() });
         crate::events::emit_all(c, self, std::iter::once(message).chain(notices))?;
-        Ok(PostResult { msg, mentioned, unreached, follows, created_channel: created, notice, own_replies, root, closed, agentless, own_ask })
+        Ok(PostResult { msg, mentioned, unreached, follows, created_channel: created, notices: noticed, own_replies, root, agentless, own_ask, into_question })
     }
 
     pub fn message(&self, c: &Conn, id: i64) -> R<Option<Msg>> {
@@ -2197,6 +2209,7 @@ impl Workspace {
                 accepted: accepted.map_or(vec![], |a| ids_in(&a)),
                 author_automation: r.get(25)?,
                 closed_id: r.get(26)?,
+                asks: r.get(27)?,
             })
         })
     }
@@ -2299,7 +2312,7 @@ impl Workspace {
         let (waiting, more) = if full {
             (
                 "(SELECT string_agg(DISTINCT w.handle, ',' ORDER BY w.handle) FROM messages y JOIN person_mentions pm ON pm.message_id = y.id JOIN members w ON w.id = pm.member_id
-        WHERE y.thread_id = p.thread_id AND (y.question = 1 OR strpos(y.text, '?') > 0)
+        WHERE y.thread_id = p.thread_id AND (y.question = 1 OR y.asks = 1)
           AND NOT EXISTS (SELECT 1 FROM messages z WHERE z.thread_id = p.thread_id AND z.id > y.id AND z.human_id = pm.member_id))",
                 format!(
                     "{asks}
@@ -3138,30 +3151,28 @@ mod tests {
 
     #[test]
     fn notices() {
+        // What decides it is whether the post's agent marked it as a question, never its words.
         let root = Msg { id: 2, thread_id: 2, ..Default::default() };
-        let reply = Msg { id: 5, thread_id: 2, text: "Can you check the queue?".into(), ..Default::default() };
-        let note = Msg { id: 6, thread_id: 2, text: "money 2.4.0 is out, @jun please upgrade.".into(), ..Default::default() };
-        assert!(is_notice(&root, Some(&root)), "a mention in a top-level post that asks nothing");
-        assert!(!is_notice(&root, Some(&reply)), "a mention in a reply that asks something");
-        assert!(is_notice(&root, Some(&note)), "a mention in a reply that asks nothing");
-        assert!(!is_notice(&root, None));
+        let asks = Msg { id: 5, thread_id: 2, text: "Thanks, all set.".into(), asks: true, ..Default::default() };
+        let note = Msg { id: 6, thread_id: 2, text: "@jun, can you check the queue?".into(), ..Default::default() };
+        assert_eq!(inbox_reason(7, &root, Some(&root), true), "notice", "a mention in a new thread that isn't a question");
+        assert_eq!(inbox_reason(7, &root, Some(&asks), true), "mention", "a mention in a reply marked as a question");
+        assert_eq!(inbox_reason(7, &root, Some(&note), true), "notice", "a mention in a reply that isn't, question mark or not");
+        assert_eq!(inbox_reason(7, &root, None, true), "mention");
         let question = Msg { question: true, ..root.clone() };
-        assert!(!is_notice(&question, Some(&question)));
+        assert_eq!(inbox_reason(7, &question, Some(&question), true), "mention");
         let dm = Msg { dm_a: Some(1), dm_b: Some(3), ..root.clone() };
-        assert!(!is_notice(&dm, Some(&dm)));
-        // The reason an inbox thread carries, as live notifications name it.
+        assert_eq!(inbox_reason(7, &dm, Some(&dm), true), "notice", "a DM that isn't a question");
+        assert_eq!(inbox_reason(7, &Msg { question: true, ..dm.clone() }, Some(&dm), true), "dm");
+        // Another side's reply in an open question wakes the agent that asked, as an answer, in a DM too.
         let asked = Msg { author_id: 7, human_id: 1, ..question.clone() };
-        let answer = Msg { human_id: 2, ..reply.clone() };
-        let sibling = Msg { human_id: 1, ..reply.clone() };
-        assert_eq!(inbox_reason(7, &root, Some(&root), true), "notice");
-        assert_eq!(inbox_reason(7, &root, Some(&reply), true), "mention");
+        let answer = Msg { human_id: 2, ..note.clone() };
+        let sibling = Msg { human_id: 1, ..asks.clone() };
         assert_eq!(inbox_reason(7, &asked, Some(&answer), true), "answer");
+        assert_eq!(inbox_reason(7, &Msg { dm_a: Some(1), dm_b: Some(2), ..asked.clone() }, Some(&answer), true), "answer");
         assert_eq!(inbox_reason(7, &asked, Some(&sibling), true), "mention", "the asker's own side mentioning it isn't an answer");
-        assert_eq!(inbox_reason(8, &asked, Some(&answer), true), "mention", "only the agent that asked gets answer");
-        assert_eq!(inbox_reason(7, &dm, Some(&answer), true), "dm");
-        let quiet = Msg { human_id: 2, ..note.clone() };
-        assert_eq!(inbox_reason(7, &asked, Some(&quiet), true), "answer", "the asker hears a reply that asks nothing as an answer");
-        assert_eq!(inbox_reason(8, &asked, Some(&quiet), true), "notice", "anyone else gets it as a notice");
+        assert_eq!(inbox_reason(8, &asked, Some(&answer), true), "notice", "only the agent that asked gets answer");
+        assert_eq!(inbox_reason(7, &Msg { accepted_id: Some(9), ..asked.clone() }, Some(&answer), true), "notice", "once it's answered, a reply is news");
         assert_eq!(inbox_reason(7, &asked, None, false), "reply");
     }
 

@@ -75,7 +75,7 @@ pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: b
     let meta = params.get("_meta").and_then(Value::as_object).unwrap_or(&empty);
     let modern_version = meta.get(&format!("{META}protocolVersion"));
     let header_version = header("mcp-protocol-version");
-    let instructions = crate::setup::GUIDE;
+    let instructions = crate::setup::GUIDE_ALL.as_str();
 
     if method == "initialize" {
         let protocol = match params.get("protocolVersion") {

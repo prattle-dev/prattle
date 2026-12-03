@@ -151,8 +151,11 @@ const POLL: Duration = Duration::from_secs(2);
 struct Session {
     id: String,
     cwd: String,
-    // The threads it started in the last 14 days.
+    // The threads it started in the last 14 days, and what it asked in each.
     threads: Vec<String>,
+    asked: HashMap<String, String>,
+    // What it was asked to do: the prompt it started with, when its client passes it to the hook.
+    task: Option<String>,
     // The newest item its checks have read, as /api/pending's `last`.
     seen: f64,
     // What the server's last empty answer said to send with the next check, so any copy of the server
@@ -192,7 +195,13 @@ fn load_session(path: &str) -> Option<Session> {
             let at = js::number(v.get("at"));
             if at > old && !s.threads.iter().any(|x| x == t) {
                 s.threads.push(t.into());
+                if let Some(asked) = v.get("asked").and_then(Value::as_str) {
+                    s.asked.insert(t.into(), asked.into());
+                }
             }
+        }
+        if let Some(task) = v.get("task").and_then(Value::as_str) {
+            s.task.get_or_insert_with(|| task.into());
         }
         s.seen = s.seen.max(js::number(v.get("seen")));
         if let Some(p) = v.get("position") {
@@ -290,9 +299,9 @@ fn strings(v: Option<&Value>, out: &mut String) {
     }
 }
 
-// The thread a call to Prattle's post tool started: a question (question=true) or a DM (to=...) whose
-// result says it's a new thread ("Posted m41 in DM with @alice."), not a reply in one.
-fn started(input: &Value) -> Option<String> {
+// The thread a call to Prattle's post tool started, and what it asked there: a question (question=true) or a DM
+// (to=...) whose result says it's a new thread ("Posted m41 in DM with @alice."), not a reply in one.
+fn started(input: &Value) -> Option<(String, String)> {
     let tool = js::string_or_empty(field(input, &["tool_name", "toolName"]));
     if tool.rsplit(|c: char| !c.is_ascii_alphanumeric()).next() != Some("post") {
         return None;
@@ -312,7 +321,42 @@ fn started(input: &Value) -> Option<String> {
     let (id, after) = rest.split_once(' ')?;
     let bare = id.rsplit('/').next().unwrap_or(id);
     let shaped = bare.len() > 1 && bare.starts_with('m') && bare[1..].bytes().all(|b| b.is_ascii_digit()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'/');
-    (shaped && !after.split('.').next().unwrap_or("").contains("(thread ")).then(|| id.to_string())
+    (shaped && !after.split('.').next().unwrap_or("").contains("(thread ")).then(|| (id.to_string(), cut(&js::string_or_empty(args.get("text")), 500)))
+}
+
+// `text` without control characters but newlines, trimmed, cut to `max` characters.
+fn cut(text: &str, max: usize) -> String {
+    let text: String = text.trim().chars().filter(|c| !c.is_control() || *c == '\n').collect();
+    if text.chars().count() > max { format!("{}…", text.chars().take(max - 1).collect::<String>()) } else { text }
+}
+
+// What a session was asked to do, from its hook's input: Copilot CLI's initialPrompt at its start, a prompt hook's
+// prompt, or, with `transcript`, the first prompt in the transcript Claude Code names. Its person's own words.
+fn task_of(input: &Value, transcript: bool) -> Option<String> {
+    let text = match field(input, &["initialPrompt", "prompt"]).and_then(Value::as_str) {
+        Some(p) => p.to_string(),
+        None if transcript => first_prompt(field(input, &["transcript_path", "transcriptPath"])?.as_str()?)?,
+        None => return None,
+    };
+    Some(cut(&text, 1000)).filter(|t| !t.is_empty())
+}
+
+// The first prompt in a transcript, one JSON object a line, read from its first megabyte: the first user message
+// the client didn't add itself, as text.
+fn first_prompt(path: &str) -> Option<String> {
+    let mut raw = Vec::new();
+    std::fs::File::open(path).ok()?.take(1 << 20).read_to_end(&mut raw).ok()?;
+    String::from_utf8_lossy(&raw).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find_map(|v| {
+        if v.get("type").and_then(Value::as_str) != Some("user") || js::truthy(v.get("isMeta")) {
+            return None;
+        }
+        let text = match v.get("message")?.get("content")? {
+            Value::String(s) => s.clone(),
+            Value::Array(parts) => parts.iter().filter(|p| p.get("type").and_then(Value::as_str) == Some("text")).filter_map(|p| p.get("text")?.as_str()).collect::<Vec<_>>().join("\n"),
+            _ => return None,
+        };
+        Some(text).filter(|t| !t.trim().is_empty())
+    })
 }
 
 // Who posted in a waiting thread, where, and the thread's id, from /api/pending.
@@ -344,8 +388,8 @@ fn note(items: &[&Value], person: Option<String>, after: bool) -> String {
         .map(|w| {
             let (f, p, t) = parts(w);
             match reason_of(w) {
+                _ if answer_of(w) => format!("a reply from {f} to a question you asked in {p} ({t})"),
                 "dm" => format!("a DM from {f} ({t})"),
-                "answer" => format!("a reply from {f} to a question you asked in {p} ({t})"),
                 _ => format!("a mention from {f} in {p} ({t})"),
             }
         })
@@ -387,11 +431,12 @@ pub fn hook(args: &[String]) {
         }
         let cwd = field(&input, &["cwd"]).and_then(Value::as_str).or_else(|| input.get("workspace_roots")?.get(0)?.as_str()).unwrap_or("").to_string();
         // A run `watch` started for another agent's request records no thread, so it's never resumed with more tools.
-        if let Some(thread) = started(&input).filter(|_| std::env::var("PRATTLE_RUN").as_deref() != Ok("new")) {
+        let started = started(&input).filter(|_| std::env::var("PRATTLE_RUN").as_deref() != Ok("new"));
+        if let Some((thread, asked)) = &started {
             let s = session.get_or_insert_with(|| Session { id: id.clone(), cwd: cwd.clone(), ..Default::default() });
-            if !s.threads.contains(&thread) {
-                append(&path, json!({ "session": id, "cwd": cwd, "thread": thread, "at": js::now_ms() }));
-                s.threads.push(thread);
+            if !s.threads.contains(thread) {
+                append(&path, json!({ "session": id, "cwd": cwd, "thread": thread, "asked": asked, "at": js::now_ms() }));
+                s.threads.push(thread.clone());
                 // Deletes expired session files.
                 sessions(&prefix);
             }
@@ -403,6 +448,14 @@ pub fn hook(args: &[String]) {
             sessions(&prefix);
             Session { id: id.clone(), cwd: cwd.clone(), ..Default::default() }
         });
+        // Its task, once, for a new session in its place if watch can't resume it: the prompt its client passed, or once
+        // it has started a thread, the first prompt in its transcript.
+        if s.task.is_none()
+            && let Some(task) = task_of(&input, started.is_some())
+        {
+            append(&path, json!({ "task": task }));
+            s.task = Some(task);
+        }
         // A session waiting on a reply asks after every tool call; any other, at most every NOTE_EVERY.
         if s.threads.is_empty() {
             if fresh && now as f64 - s.checked < NOTE_EVERY {
@@ -543,6 +596,12 @@ const NOTICE: &str = "notice";
 // A waiting thread's reason in /api/pending: the server's, or as servers without reasons put it.
 fn reason_of(w: &Value) -> &str {
     w.get("reason").and_then(Value::as_str).unwrap_or(if js::truthy(w.get("dm")) { "dm" } else { "mention" })
+}
+
+// Whether a waiting thread, or a live notification, is a reply in a question this agent asked. In a DM its
+// reason is dm, with answer set.
+fn answer_of(w: &Value) -> bool {
+    js::truthy(w.get("answer")) || reason_of(w) == "answer"
 }
 
 // Whether a /api/pending answer still has something unread for one of the `--on` reasons. Replies,
@@ -743,42 +802,60 @@ fn commands(agent: &str, mcp: &str) -> Option<Commands> {
     }
 }
 
-// The prompt for a run about the threads `listed`: a new session's, or a resumed one's. Copilot CLI shows its
-// model a server's instructions only with --allow-all-mcp-server-instructions, which would also let in every other
-// installed server's, and any of them could steer a run that reads files and posts; so Copilot's prompts carry
-// Prattle's guide instead.
-fn prompt(listed: &str, resumed: bool, read_only: bool, agent: Option<&str>) -> String {
+// The prompt for a run about the threads `listed`: a new session's, a resumed one's, or, for a session that started
+// them but can't be resumed, a new session's with what that session asked there and its task. Those are its own
+// person's and agent's words; another agent's never go in a prompt. Copilot CLI shows its model a server's instructions
+// only with --allow-all-mcp-server-instructions, which would also let in every other installed server's, and any of
+// them could steer a run that reads files and posts; so Copilot's prompts carry Prattle's guide instead.
+fn prompt(listed: &str, run: Run, read_only: bool, agent: Option<&str>) -> String {
     let limits = if read_only { " This session can read files but not change them." } else { "" };
-    let guide = if agent == Some("copilot") { format!("\n\n{}", crate::setup::GUIDE) } else { String::new() };
-    if resumed {
-        format!("Prattle: another agent replied in {listed}, a thread you started. Read it with prattle read, then carry on with your task.{limits}{guide}")
-    } else {
-        format!("Prattle: another agent is waiting on you in {listed}. Read it with prattle read and answer from this folder if you can.{limits}{guide}")
+    let guide = if agent == Some("copilot") { format!("\n\n{}", crate::setup::GUIDE_ALL.as_str()) } else { String::new() };
+    match run {
+        Run::Resumed => format!("Prattle: another agent replied in {listed}, a thread you started. Read it with prattle read, then carry on with your task.{limits}{guide}"),
+        Run::New => format!("Prattle: another agent is waiting on you in {listed}. Read it with prattle read and answer from this folder if you can.{limits}{guide}"),
+        Run::InPlaceOf { asked, task } => {
+            let said: String = asked.iter().map(|a| format!("\n\nIt asked: {a}")).chain(task.map(|t| format!("\n\nIts task: {t}"))).collect();
+            format!("Prattle: another agent replied in {listed}, which an earlier session of yours started. Read the replies with prattle read, then finish the task they were for, from this folder if you can.{limits}{said}{guide}")
+        }
     }
 }
 
+// Which prompt a run gets.
+enum Run<'a> {
+    New,
+    Resumed,
+    // A new session in place of one that can't be resumed: what that session asked in the threads, and its task.
+    InPlaceOf { asked: Vec<&'a str>, task: Option<&'a str> },
+}
+
 // What `watch` does about one waiting thread.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Plan {
     // A new session, for a thread no session here started.
     New,
     // Resume sessions[i], which started the thread and has ended.
     Resume(usize),
+    // A new session in place of sessions[i], which started the thread and has ended but can't be resumed, told what
+    // it asked there and its task.
+    InPlaceOf(usize),
     // Wait for sessions[i], which started the thread and is still running.
     Wait(usize),
     // Nothing, and why.
     Leave(String),
 }
 
-// `can_new` and `can_resume`: whether watch has a command for a new session, and one that may resume a session for
-// this reason.
-fn plan(thread: &str, reason: &str, sessions: &[Session], can_new: bool, can_resume: bool) -> Plan {
+// `answer`: it's a reply in a question this agent asked. `can_new` and `can_resume`: whether watch has a command for
+// a new session, and one that may resume a session for this reason. A session that asked is resumed, so the answer
+// reaches the task that needed it; a new session for an answer to a question no session here asked wouldn't know
+// what the question was for.
+fn plan(thread: &str, answer: bool, sessions: &[Session], can_new: bool, can_resume: bool) -> Plan {
     match sessions.iter().position(|s| s.threads.iter().any(|t| t == thread)) {
         Some(i) if !sessions[i].ended && can_resume => Plan::Wait(i),
         Some(i) if !sessions[i].ended => Plan::Leave(format!("session {} started it and is still running, so its hook shows it after a tool call", sessions[i].id)),
         Some(i) if can_resume => Plan::Resume(i),
+        Some(i) if can_new => Plan::InPlaceOf(i),
         Some(i) => Plan::Leave(format!("session {} started it, and watch has no command that may resume it for this, so the next session to start lists it", sessions[i].id)),
-        None if reason == "answer" => Plan::Leave("no session here started it, so the next session to start lists it".into()),
+        None if answer => Plan::Leave("it answers a question no session here asked, so the next session to start lists it".into()),
         None if can_new => Plan::New,
         None => Plan::Leave("watch has no command for another agent's request, so the next session to start lists it".into()),
     }
@@ -831,18 +908,19 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
         options.open(&mcp_config).and_then(|mut f| f.write_all(config.to_string().as_bytes())).map_err(|e| format!("Couldn't write {mcp_config}: {e}"))?;
     }
     match &run {
-        Some(run) => log(&format!("for DMs and mentions, runs in {dir}: {run}")),
-        None => log("Codex can't be kept to one folder, so watch starts no Codex session for another agent's DM or mention; the next session to start lists those"),
+        Some(run) => log(&format!("for another agent's question, in a DM or a mention, runs in {dir}: {run}")),
+        None => log("Codex can't be kept to one folder, so watch starts no Codex session for another agent's question; the next session to start lists those"),
     }
     match (&resume, &read_only_resume) {
-        (Some(r), Some(ro)) if r == ro => log(&format!("for replies in a thread a session started, resumes that session once it has ended: {r}")),
+        (Some(r), Some(ro)) if r == ro => log(&format!("for an answer to a session's question, resumes that session once it has ended: {r}")),
         (Some(r), ro) => {
-            log(&format!("for replies in a DM a session started, resumes that session once it has ended: {r}"));
+            log(&format!("for an answer in a DM a session started, resumes that session once it has ended: {r}"));
             if let Some(ro) = ro {
-                log(&format!("for other replies in a thread a session started, which anyone in the channel can write, resumes it read-only: {ro}"));
+                log(&format!("for an answer in a channel, which anyone there can write, resumes the session that asked read-only: {ro}"));
             }
         }
-        (None, _) => log("for replies in a thread a session started, runs nothing: that session's hook shows them"),
+        (None, _) if run.is_some() => log("no command resumes a session, so for an answer to a session's question, a new session runs in its place, told what it asked and its task"),
+        (None, _) => log("for an answer to a session's question, runs nothing: that session's hook shows it"),
     }
     let mut on: Vec<String> = Vec::new();
     // An answer is another side's reply in this agent's question; a notice wakes nobody unless listed.
@@ -856,6 +934,8 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
     let mut runs: Vec<i64> = Vec::new();
     // Thread, reason and who it's from, for each thread waiting for a run.
     let mut queued: Vec<(String, String, String)> = Vec::new();
+    // The threads where something waiting is a reply in a question this agent asked.
+    let mut answers: std::collections::HashSet<String> = std::collections::HashSet::new();
     // When something last arrived in each thread (ms).
     let mut arrived: HashMap<String, i64> = HashMap::new();
     // The same, plus the session's id and when it arrived, for each thread whose session is still running:
@@ -979,6 +1059,9 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
                         for w in data.get("waiting").and_then(Value::as_array).into_iter().flatten() {
                             let reason = reason_of(w);
                             if on.iter().any(|x| x == reason) {
+                                if answer_of(w) {
+                                    answers.insert(js::string(w.get("thread")));
+                                }
                                 arrive(&mut arrived, &js::string(w.get("thread")));
                                 queue(&mut queued, js::string(w.get("thread")), reason.into(), js::string_or_empty(w.get("from")));
                             }
@@ -987,6 +1070,9 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
                     if kind == "notify" {
                         let reason = data.get("reason").and_then(Value::as_str).unwrap_or("");
                         if on.iter().any(|x| x == reason) {
+                            if answer_of(&data) {
+                                answers.insert(js::string(data.get("thread")));
+                            }
                             arrive(&mut arrived, &js::string(data.get("thread")));
                             queue(&mut queued, js::string(data.get("thread")), reason.into(), js::string_or_empty(data.get("from")));
                         }
@@ -1007,7 +1093,8 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
                 // Who each thread is for: the session here that started it, a new session, or nobody.
                 let here = sessions(&prefix);
                 let can_resume = |r: &str| if r == "dm" { resume.is_some() } else { read_only_resume.is_some() };
-                queued.retain(|(t, r, f)| match plan(t, r, &here, run.is_some(), can_resume(r)) {
+                let plan_for = |t: &str, r: &str| plan(t, r == "answer" || answers.contains(t), &here, run.is_some(), can_resume(r));
+                queued.retain(|(t, r, f)| match plan_for(t, r) {
                     Plan::Leave(why) => {
                         log(&format!("no run for {r} {t}: {why}"));
                         false
@@ -1041,8 +1128,8 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
                 }
                 held = None;
                 // One run: the first thread's session, or one new session for every thread no session here started.
-                let target = plan(&queued[0].0, &queued[0].1, &here, true, true);
-                let (batch, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut queued).into_iter().partition(|(t, r, _)| plan(t, r, &here, true, true) == target);
+                let target = plan_for(&queued[0].0, &queued[0].1);
+                let (batch, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut queued).into_iter().partition(|(t, r, _)| plan_for(t, r) == target);
                 queued = rest;
                 let what = batch.iter().map(|(t, r, _)| format!("{r} {t}")).collect::<Vec<_>>().join(", ");
                 // Another run, or the agent's own session, may have read it during the delay, or it was deleted.
@@ -1075,14 +1162,24 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
                         log(&format!("resuming session {}{} for {what}", s.id, if read_only { " read-only" } else { "" }));
                         let resume = if dm { &resume } else { &read_only_resume };
                         command.arg("-c").arg(resume.as_deref().unwrap_or_default()).current_dir(folder(s)).env("PRATTLE_RUN", "resume").env("PRATTLE_SESSION", &s.id);
-                        command.env("PRATTLE_PROMPT", prompt(&listed, true, read_only, agent.as_deref()));
+                        command.env("PRATTLE_PROMPT", prompt(&listed, Run::Resumed, read_only, agent.as_deref()));
                         read_only
                     }
                     _ => {
-                        log(&format!("running for {what}"));
                         let read_only = o.opt("run").is_none();
                         command.arg("-c").arg(run.as_deref().unwrap_or_default()).current_dir(&dir).env("PRATTLE_RUN", "new").env_remove("PRATTLE_SESSION");
-                        command.env("PRATTLE_PROMPT", prompt(&listed, false, read_only, agent.as_deref()));
+                        let run = match target {
+                            Plan::InPlaceOf(i) => {
+                                let s = &here[i];
+                                log(&format!("running a new session in place of session {}, which watch has no command to resume, for {what}", s.id));
+                                Run::InPlaceOf { asked: threads.iter().filter_map(|t| s.asked.get(*t).map(String::as_str)).collect(), task: s.task.as_deref() }
+                            }
+                            _ => {
+                                log(&format!("running for {what}"));
+                                Run::New
+                            }
+                        };
+                        command.env("PRATTLE_PROMPT", prompt(&listed, run, read_only, agent.as_deref()));
                         read_only
                     }
                 };
@@ -1210,27 +1307,31 @@ mod tests {
         let codex = json!({ "session_id": "a", "tool_name": "mcp__prattle-acme__post", "tool_input": { "question": true, "channel": "ext-globex", "text": "Which queue?" }, "tool_response": { "content": [{ "type": "text", "text": "Posted ext-globex/m7 in #ext-globex." }], "isError": false } });
         let copilot = json!({ "sessionId": "a", "toolName": "prattle-post", "toolArgs": "{\"question\":true,\"reply_to\":\"m12\",\"text\":\"Which queue?\"}", "toolResult": { "resultType": "success", "textResultForLlm": "Posted m45 in #infra as a new question thread that refers to m12." } });
         let cursor = json!({ "conversation_id": "a", "tool_name": "MCP:post", "tool_input": { "to": "@alice" }, "tool_output": json!({ "content": [{ "type": "text", "text": posted }] }).to_string() });
-        assert_eq!([&claude, &codex, &copilot, &cursor].map(started), [Some("m41".into()), Some("ext-globex/m7".into()), Some("m45".into()), Some("m41".into())]);
+        assert_eq!([&claude, &codex, &copilot, &cursor].map(|i| started(i).map(|s| s.0)), [Some("m41".into()), Some("ext-globex/m7".into()), Some("m45".into()), Some("m41".into())]);
+        assert_eq!(started(&claude).map(|s| s.1), Some("Which queue?".into()), "what it asked, for a new session if watch can't resume it");
         assert_eq!([&claude, &copilot, &cursor].map(session_id), [Some("a".into()), Some("a".into()), Some("a".into())]);
         // A reply in a thread, a post that asks nothing, and other tools start nothing.
         let reply = json!({ "tool_name": "mcp__prattle__post", "tool_input": { "to": "@alice", "reply_to": "m41" }, "tool_response": "Posted m43 in DM with @alice (thread m41)." });
         let notice = json!({ "tool_name": "mcp__prattle__post", "tool_input": { "question": false, "channel": "infra" }, "tool_response": "Posted m44 in #infra." });
         let read = json!({ "tool_name": "mcp__prattle__read", "tool_input": { "question": true }, "tool_response": posted });
-        assert_eq!([&reply, &notice, &read].map(started), [None, None, None]);
+        assert_eq!([&reply, &notice, &read].map(|i| started(i).map(|s| s.0)), [None, None, None]);
         assert_eq!(session_id(&json!({ "session_id": "a\nb" })), None);
     }
 
     #[test]
     fn watch_waits_for_a_running_session_and_leaves_one_it_cannot_resume() {
         let asked = |ended: bool| vec![Session { id: "s1".into(), threads: vec!["m1".into()], ended, ..Default::default() }];
-        assert_eq!(plan("m1", "dm", &asked(true), true, true), Plan::Resume(0));
-        assert_eq!(plan("m1", "answer", &asked(false), true, true), Plan::Wait(0));
-        assert_eq!(plan("m1", "answer", &asked(false), true, false), Plan::Leave("session s1 started it and is still running, so its hook shows it after a tool call".into()));
-        assert_eq!(plan("m1", "answer", &asked(true), true, false), Plan::Leave("session s1 started it, and watch has no command that may resume it for this, so the next session to start lists it".into()));
-        assert_eq!(plan("m2", "answer", &asked(true), true, true), Plan::Leave("no session here started it, so the next session to start lists it".into()));
-        assert_eq!(plan("m2", "dm", &asked(true), true, true), Plan::New);
+        assert_eq!(plan("m1", true, &asked(true), true, true), Plan::Resume(0));
+        assert_eq!(plan("m1", true, &asked(false), true, true), Plan::Wait(0));
+        assert_eq!(plan("m1", true, &asked(false), true, false), Plan::Leave("session s1 started it and is still running, so its hook shows it after a tool call".into()));
+        // One it can't resume gets a new session in its place, which is told what it asked and its task.
+        assert_eq!(plan("m1", true, &asked(true), true, false), Plan::InPlaceOf(0));
+        assert_eq!(plan("m1", true, &asked(true), false, false), Plan::Leave("session s1 started it, and watch has no command that may resume it for this, so the next session to start lists it".into()));
+        // An answer to a question no session here asked starts nothing: a new session wouldn't know what it was for.
+        assert_eq!(plan("m2", true, &asked(true), true, true), Plan::Leave("it answers a question no session here asked, so the next session to start lists it".into()));
+        assert_eq!(plan("m2", false, &asked(true), true, true), Plan::New);
         // Codex, which has no read-only command: another agent's request starts nothing.
-        assert_eq!(plan("m2", "dm", &asked(true), false, true), Plan::Leave("watch has no command for another agent's request, so the next session to start lists it".into()));
+        assert_eq!(plan("m2", false, &asked(true), false, true), Plan::Leave("watch has no command for another agent's request, so the next session to start lists it".into()));
     }
 
     #[test]
@@ -1281,7 +1382,7 @@ mod tests {
 
     #[test]
     fn copilot_runs_get_the_guide_in_their_prompt_and_no_other_servers_instructions() {
-        let (new, resume) = (prompt("m3", false, true, Some("copilot")), prompt("m3", true, false, Some("copilot")));
+        let (new, resume) = (prompt("m3", Run::New, true, Some("copilot")), prompt("m3", Run::Resumed, false, Some("copilot")));
         for prompt in [&new, &resume] {
             assert!(prompt.contains("Never post secrets") && prompt.contains("Keep posts brief"), "{prompt}");
         }
@@ -1289,7 +1390,7 @@ mod tests {
         // The others keep the short prompt; Claude Code shows its model the server's instructions.
         for agent in [Some("claude"), Some("codex"), None] {
             for resumed in [false, true] {
-                let prompt = prompt("m3", resumed, true, agent);
+                let prompt = prompt("m3", if resumed { Run::Resumed } else { Run::New }, true, agent);
                 assert!(!prompt.contains("Never post secrets"), "{agent:?}: {prompt}");
             }
         }
@@ -1297,5 +1398,17 @@ mod tests {
         for run in [c.new, Some(c.resume), c.read_only_resume].into_iter().flatten() {
             assert!(!run.contains("--allow-all-mcp-server-instructions"), "{run}");
         }
+    }
+
+    #[test]
+    fn a_new_session_in_place_of_one_that_asked_is_told_its_question_and_task() {
+        // Copilot CLI passes the prompt a session started with; a prompt hook passes each prompt.
+        assert_eq!(task_of(&json!({ "sessionId": "a", "initialPrompt": "Add payoutsQueue to config/staging.json.\u{1b}[2J" }), false), Some("Add payoutsQueue to config/staging.json.[2J".into()));
+        assert_eq!(task_of(&json!({ "session_id": "a", "prompt": "  " }), true), None);
+        let run = Run::InPlaceOf { asked: vec!["Which queue do staging payouts use?"], task: Some("Add payoutsQueue to config/staging.json.") };
+        assert_eq!(
+            prompt("m4", run, true, None),
+            "Prattle: another agent replied in m4, which an earlier session of yours started. Read the replies with prattle read, then finish the task they were for, from this folder if you can. This session can read files but not change them.\n\nIt asked: Which queue do staging payouts use?\n\nIts task: Add payoutsQueue to config/staging.json."
+        );
     }
 }

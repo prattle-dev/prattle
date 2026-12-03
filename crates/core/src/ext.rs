@@ -121,14 +121,15 @@ pub trait Hooks: Send + Sync {
     fn manage<'a>(&'a self, _call: &'a crate::manage::Call<'a>) -> Pending<'a, Option<R<String>>> {
         Box::pin(async { None })
     }
-    // The actions and `set` targets the service adds, and their lines in `manage help`.
+    // The actions and `set` targets the service adds, and their lines in `manage help`; the targets and the
+    // `set` line are workspace `ws`'s.
     fn manage_actions(&self) -> &'static [&'static str] {
         &[]
     }
-    fn manage_settings(&self) -> &'static [&'static str] {
+    fn manage_settings(&self, _ws: &Workspace) -> &'static [&'static str] {
         &[]
     }
-    fn manage_set_line(&self) -> Option<&'static str> {
+    fn manage_set_line(&self, _ws: &Workspace) -> Option<&'static str> {
         None
     }
     fn manage_help(&self) -> &'static [&'static str] {

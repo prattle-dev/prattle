@@ -1,0 +1,1566 @@
+{
+ "targets": [
+  {
+   "id": "t01",
+   "channel": "build",
+   "question": "CI install failing on main: ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with \"frozen-lockfile\" because pnpm-lock.yaml is not up to date with <ROOT>/package.json. The PR didn't add or bump any dependency, it only changed the pnpm.overrides block in the root package.json (pinned semver to 7.6.3).",
+   "answer": "Overrides are part of the lockfile (top-level `overrides:` section), so editing pnpm.overrides counts as a dependency change. The author had reverted the lockfile diff thinking it was noise. Run `pnpm install` at the repo root, commit pnpm-lock.yaml, and --frozen-lockfile passes again.",
+   "kind": "error",
+   "situation": "Bumping the axios override in the root package.json to pick up a security patch, then pushing the PR.\n\nRun pnpm install --frozen-lockfile\n ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with \"frozen-lockfile\" because pnpm-lock.yaml is not up to date with <ROOT>/package.json\nNote that in CI environments this setting is true by default. If you still need to run install in such cases, use \"pnpm install --no-frozen-lockfile\"\nError: Process completed with exit code 1."
+  },
+  {
+   "id": "t02",
+   "channel": "build",
+   "question": "pnpm versions were drifting: CI used pnpm/action-setup with `version: 9`, laptops ranged from 8.15 to 9.12, and PRs kept flipping lockfileVersion between 6.0 and 9.0. Where do we lock the version for everyone?",
+   "answer": "Root package.json now has `\"packageManager\": \"pnpm@9.12.3\"`. Run `corepack enable` once on your machine and corepack downloads and uses exactly that version whenever you type pnpm. In workflows, drop the `version:` input from pnpm/action-setup; it reads packageManager itself. To upgrade, edit the field in a PR.",
+   "kind": "goal",
+   "situation": "I think half the team has a different pnpm installed and it's causing random lockfile changes in PRs. Can you make CI and everyone's laptops run the same version automatically, without asking people to remember to upgrade?"
+  },
+  {
+   "id": "t03",
+   "channel": "build",
+   "question": "apps/admin typecheck: error TS2307: Cannot find module '@fernway/shared/money' or its corresponding type declarations. Only started after switching tsconfig to \"moduleResolution\": \"nodenext\". dist/money.d.ts exists and the build output looks fine.",
+   "answer": "packages/shared has an `exports` map, and with node16/nodenext/bundler resolution TS goes through exports only and ignores top-level `typings`. Every subpath needs a types condition, listed first: `\"./money\": { \"types\": \"./dist/money.d.ts\", \"import\": \"./dist/money.js\" }`. Added it for all subpaths and admin typechecks clean.",
+   "kind": "error",
+   "situation": "Using the shared date helpers on the new reports page in the web app.\n\n$ pnpm --filter web typecheck\nsrc/pages/reports/Summary.tsx:4:30 - error TS2307: Cannot find module '@fernway/shared/dates' or its corresponding type declarations.\n\nFound 1 error in src/pages/reports/Summary.tsx:4"
+  },
+  {
+   "id": "t04",
+   "channel": "frontend",
+   "question": "Blank page in prod after moving apps/web from CRA to Vite. Console: `Uncaught ReferenceError: process is not defined` at src/config.ts, which reads process.env.REACT_APP_API_URL.",
+   "answer": "Vite doesn't shim process in the browser. Switch to import.meta.env and rename the vars with the VITE_ prefix (only VITE_* get exposed to client code): REACT_APP_API_URL becomes VITE_API_URL in the .env files and in the CI build env. Don't paper over it with `define: { 'process.env': process.env }`, that inlines every server env var into the bundle.",
+   "kind": "error",
+   "situation": "Smoke testing the admin app in the browser after the Vite switch.\n\nUncaught ReferenceError: process is not defined\n    at analytics.ts:12:21\n    at main.tsx:8:1"
+  },
+  {
+   "id": "t05",
+   "channel": "frontend",
+   "question": "apps/web entry chunk was 2.1 MB (680 kB gzipped), and Vite warned `Some chunks are larger than 500 kB after minification`. Most of it was recharts and pdfjs, which only the Reports and Invoices routes use.",
+   "answer": "Lazy-load those routes: `const Reports = lazy(() => import('./pages/Reports'))` inside <Suspense>, same for Invoices. Recharts and pdfjs moved into the route chunks on their own. Also `build.rollupOptions.output.manualChunks: { react: ['react', 'react-dom', 'react-router-dom'] }` so the framework chunk stays cached between deploys. Entry is 310 kB now.",
+   "kind": "goal",
+   "situation": "The dashboard takes ages to load on phones and someone said our JavaScript is huge. Can you make it so people only download the heavy charts code when they actually open the page that has charts?"
+  },
+  {
+   "id": "t06",
+   "channel": "frontend",
+   "question": "Console warning on checkout: Warning: Cannot update a component (`CartBadge`) while rendering a different component (`CheckoutSummary`). CheckoutSummary calls setItemCount(items.length) from CartContext directly in its function body.",
+   "answer": "Calling another component's state setter during render is what React is complaining about. Quick fix: `useEffect(() => setItemCount(items.length), [items.length])`. What we actually merged: deleted itemCount from the context and let CartBadge compute it from the cart, so there's no copy to keep in sync.",
+   "kind": "error",
+   "situation": "Hooking the wishlist count into the header on the product page.\n\nWarning: Cannot update a component (`HeaderNav`) while rendering a different component (`WishlistPanel`). To locate the bad setState() call inside `WishlistPanel`, follow the stack trace as described in https://react.dev/link/setstate-in-render\n    at WishlistPanel (src/features/wishlist/WishlistPanel.tsx:31:5)\n    at ProductPage (src/pages/ProductPage.tsx:58:9)"
+  },
+  {
+   "id": "t07",
+   "channel": "frontend",
+   "question": "Renaming a project updated its page but the sidebar list kept showing the old name until reload. The mutation did `queryClient.invalidateQueries({ queryKey: ['project', id] })`; the sidebar reads `useQuery({ queryKey: ['projects', 'list', orgId] })`.",
+   "answer": "The keys don't share a prefix, so the list query was never marked stale. onSuccess now invalidates `['project', id]` and `['projects']` (prefix match hits every list variant). We also put all keys in src/api/queryKeys.ts (projectKeys.all, .lists(), .detail(id)) so new mutations reuse them instead of hand-typing arrays.",
+   "kind": "goal",
+   "situation": "When someone renames a workspace in settings, the switcher in the top bar keeps showing the old name until you refresh. Can you make it update right away?"
+  },
+  {
+   "id": "t08",
+   "channel": "frontend",
+   "question": "Storybook and apps/web both crash with `Invalid hook call. Hooks can only be called inside of the body of a function component` from any @fernway/ui component that uses state. Started right after react was added to packages/ui dependencies.",
+   "answer": "That gave ui its own copy of React. Moved react and react-dom to peerDependencies (and devDependencies for ui's own tests) in packages/ui/package.json, reinstalled, and added `resolve: { dedupe: ['react', 'react-dom'] }` to the Vite configs. `pnpm why react -r` should show a single version.",
+   "kind": "error",
+   "situation": "Using the new DatePicker from our shared component package in the admin app.\n\nUncaught Error: Invalid hook call. Hooks can only be called inside of the body of a function component. This could happen for one of the following reasons:\n1. You might have mismatching versions of React and the renderer (such as React DOM)\n2. You might be breaking the Rules of Hooks\n3. You might have more than one copy of React in the same app\n    at useState (chunk-4XQ2B7.js:1066:29)"
+  },
+  {
+   "id": "t09",
+   "channel": "frontend",
+   "question": "We built separate apps/web images for staging and prod only because VITE_API_URL gets baked in at build time. Wanted one image promoted from staging to prod.",
+   "answer": "Moved the per-env values to runtime. apps/web fetches /config.json before rendering (src/config/load.ts), and the image's nginx entrypoint writes it at container start: `envsubst < /etc/fernway/config.template.json > /usr/share/nginx/html/config.json`. API_URL and SENTRY_ENV come from the Helm values. It's served publicly, so nothing secret goes in it.",
+   "kind": "goal",
+   "situation": "Right now the web app gets built twice, once for staging and once for production, just because the backend address is different. Can we build it once and ship the exact same thing to both?"
+  },
+  {
+   "id": "t10",
+   "channel": "backend",
+   "question": "orders-api pods die when finance exports a full year: `FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory`. The /exports/orders.csv handler runs one big `db.query()` and builds the whole CSV string before sending.",
+   "answer": "~2M rows plus the CSV string didn't fit in the 2 GB heap. Rewrote it to stream: pg-query-stream (batchSize 1000) piped through csv-stringify straight into the reply, so memory stays flat around 150 MB whatever the export size. Bumping --max-old-space-size just moved the crash to the next bigger tenant.",
+   "kind": "error",
+   "situation": "Running the customer list export for our biggest tenant against staging.\n\n<--- Last few GCs --->\n[1:0x6a1c000]   412833 ms: Mark-Compact 1987.4 (2083.1) -> 1975.2 (2086.6) MB, 1544.21 / 0.00 ms  (average mu = 0.112, current mu = 0.031) allocation failure; scavenge might not succeed\nFATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n 1: 0xb8a1c0 node::Abort() [node]"
+  },
+  {
+   "id": "t11",
+   "channel": "backend",
+   "question": "Every orders-api rollout produced 20 to 40 ALB 502s over a few seconds. Pods got SIGTERM and exited immediately while the ALB was still sending them traffic.",
+   "answer": "Three changes in the chart and server.ts: a `preStop` hook running `sleep 10` so the ALB deregisters the pod before shutdown starts; a SIGTERM handler that awaits `app.close()` so fastify finishes in-flight requests before exiting; terminationGracePeriodSeconds 45 to cover both. Last two deploys had zero 5xx.",
+   "kind": "goal",
+   "situation": "Every time we deploy the checkout service, the error graph shows a little spike of failed requests. Can you make deploys stop dropping customer requests?"
+  },
+  {
+   "id": "t12",
+   "channel": "backend",
+   "question": "orders-api under `docker compose up` crashes with `Error: connect ECONNREFUSED 127.0.0.1:5432`, but the postgres container is healthy and psql from my laptop works.",
+   "answer": "Inside the api container 127.0.0.1 is the container, not your machine. Compose loads .env, whose DATABASE_URL points at localhost for running outside Docker. Fix in docker-compose.yml: `environment: DATABASE_URL: postgres://app:<password>@postgres:5432/orders` (service name as host), plus `depends_on: postgres: condition: service_healthy`.",
+   "kind": "error",
+   "situation": "Starting the billing service with the local docker compose setup to try an invoice change.\n\nbilling-svc-1  | Error: connect ECONNREFUSED 127.0.0.1:5432\nbilling-svc-1  |     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1611:16) {\nbilling-svc-1  |   errno: -111,\nbilling-svc-1  |   code: 'ECONNREFUSED',\nbilling-svc-1  |   syscall: 'connect',"
+  },
+  {
+   "id": "t13",
+   "channel": "backend",
+   "question": "How do we make catalog-api reject bad request bodies at the route (negative price, missing currency) instead of failing deep in the service, and share the schemas with the web app?",
+   "answer": "Use fastify-type-provider-zod. In app.ts call `setValidatorCompiler(validatorCompiler)` and `setSerializerCompiler(serializerCompiler)`, then routes declare `schema: { body: CreateProductBody }` using schemas from @fernway/contracts. Invalid input gets a 400 listing the zod issues, and request.body is typed. apps/web imports the same schema for form validation.",
+   "kind": "goal",
+   "situation": "The product API lets through junk like negative prices and empty names, and then something blows up way later. Can you make it turn away bad requests right away with a message saying what's wrong?"
+  },
+  {
+   "id": "t14",
+   "channel": "backend",
+   "question": "A partner looping on GET /v1/orders at ~400 rps slowed the public API for everyone. Need limits per API key that hold across all 6 replicas.",
+   "answer": "Added an onRequest hook with rate-limiter-flexible's RateLimiterRedis on the shared ElastiCache, keyed by API key id: 600 points per 60s by default, per-partner overrides from partners.rate_limit_per_min. Over the limit returns 429 with Retry-After. An in-memory limiter wouldn't work here, each pod would allow the full quota.",
+   "kind": "goal",
+   "situation": "One customer's integration went haywire last night and flooded our public API, and everybody else got slow. Can we cap how many calls each customer can make so one of them can't do that again?"
+  },
+  {
+   "id": "t15",
+   "channel": "data",
+   "question": "revenue-nightly fails about 1 run in 3 with `psycopg2.OperationalError: SSL connection has been closed unexpectedly`, always right after the S3 download step (~8 min with no DB traffic). Nothing in the RDS logs.",
+   "answer": "The idle connection goes through the NAT gateway, which silently drops TCP flows idle for 350s. Added keepalives to create_engine: `connect_args={'keepalives': 1, 'keepalives_idle': 60, 'keepalives_interval': 10, 'keepalives_count': 5}` and `pool_pre_ping=True` so a dead pooled connection gets replaced, not used. 12 clean runs since.",
+   "kind": "error",
+   "situation": "Rerunning the weekly churn report job after Sunday's failure.\n\nTraceback (most recent call last):\n  File \"/app/jobs/churn_weekly.py\", line 211, in write_results\n    conn.execute(insert(churn_scores), rows)\nsqlalchemy.exc.OperationalError: (psycopg2.OperationalError) SSL connection has been closed unexpectedly\n(Background on this error at: https://sqlalche.me/e/20/e3q8)"
+  },
+  {
+   "id": "t16",
+   "channel": "data",
+   "question": "Rerunning daily_revenue after a partial failure inserted a second copy of that day's rows. How do we make reruns safe without someone cleaning up by hand?",
+   "answer": "Each day is now written in a single transaction: `DELETE FROM daily_revenue WHERE day = %(day)s`, then COPY the recomputed rows, then commit. A crash rolls back both, and rerunning a day just replaces it. Also added a unique index on (day, account_id) so a duplicate insert fails loudly instead of quietly doubling revenue.",
+   "kind": "goal",
+   "situation": "When the nightly sales summary crashes halfway and somebody kicks it off again, that day ends up counted twice in the dashboards. Can you make it so running it again doesn't double anything?"
+  },
+  {
+   "id": "t17",
+   "channel": "data",
+   "question": "Data jobs pass locally but break in the cron image every few weeks. requirements.txt only has floor pins (pandas>=2.0) so the image picks up whatever transitive versions are newest at build time.",
+   "answer": "jobs/ is on uv now. pyproject.toml lists the direct deps, `uv lock` writes uv.lock with every transitive version and hash, and the Dockerfile runs `uv sync --frozen --no-dev`, which installs exactly the lock and never re-resolves. `.python-version` pins 3.12 for local and image. Renovate opens a weekly lock refresh PR.",
+   "kind": "goal",
+   "situation": "The data scripts run fine on my laptop but break in the scheduled container every so often because some library put out a new release. Can you make sure the exact same versions get installed everywhere?"
+  },
+  {
+   "id": "t18",
+   "channel": "kafka",
+   "question": "events-enricher (Python, confluent-kafka 2.5) keeps leaving the group: `Application maximum poll interval (300000ms) exceeded by 1840ms`, rebalances, then reprocesses the same messages. Each message does its own geo lookup HTTP call.",
+   "answer": "500 messages with one HTTP call each was taking over 5 min between poll() calls. Batched the lookups (one request per 100 IPs) and dropped consume(num_messages=...) from 500 to 200; a batch now takes ~20s. Raising max.poll.interval.ms is an option when work is legitimately slow, but here the loop was the problem.",
+   "kind": "error",
+   "situation": "Backfilling the clickstream topic with the new enrichment consumer.\n\n%4|1795316871.512|MAXPOLL|rdkafka#consumer-1| [thrd:main]: Application maximum poll interval (300000ms) exceeded by 412ms (adjust max.poll.interval.ms for long-running message processing): leaving group\nERROR enricher: KafkaError{code=_MAX_POLL_EXCEEDED,val=-147,str=\"Application maximum poll interval (300000ms) exceeded by 412ms\"}"
+  },
+  {
+   "id": "t19",
+   "channel": "db",
+   "question": "Migration adding an FK from order_items.order_id to orders.id dies in prod after 5s: `ERROR: canceling statement due to lock timeout`. Fine in staging. order_items is ~90M rows.",
+   "answer": "ADD FOREIGN KEY takes a SHARE ROW EXCLUSIVE lock on both tables and holds it while it checks every row, so under prod traffic it queued and hit our lock_timeout=5s. Split into two migrations: `ADD CONSTRAINT order_items_order_id_fk FOREIGN KEY (order_id) REFERENCES orders(id) NOT VALID` (lock held briefly), then `VALIDATE CONSTRAINT order_items_order_id_fk`, which doesn't block writes.",
+   "kind": "error",
+   "situation": "Applying the migration that links shipments to orders on production.\n\n> node-pg-migrate up\n### MIGRATION 1795290212000_shipments-order-fk (UP) ###\nALTER TABLE \"shipments\" ADD CONSTRAINT \"shipments_order_id_fk\" FOREIGN KEY (\"order_id\") REFERENCES \"orders\" (\"id\");\nError executing:\nerror: canceling statement due to lock timeout"
+  },
+  {
+   "id": "t20",
+   "channel": "db",
+   "question": "Need an index on events(user_id, created_at). Table is ~400M rows with constant inserts, so a plain CREATE INDEX would block writes for the whole build. How do we ship it through our migrations?",
+   "answer": "CREATE INDEX CONCURRENTLY, but it can't run inside a transaction and node-pg-migrate wraps each migration in one. So: `pgm.noTransaction(); pgm.createIndex('events', ['user_id', 'created_at'], { concurrently: true, name: 'events_user_id_created_at_idx' });` in its own migration file with nothing else in it. Took 38 min on prod, no blocked writes.",
+   "kind": "goal",
+   "situation": "We need to add an index to the activity log table so the user history page stops timing out, but that table is enormous and written to all the time. How do we add it without locking up the app?"
+  },
+  {
+   "id": "t21",
+   "channel": "db",
+   "question": "Black Friday load test: `FATAL: sorry, too many clients already` from orders-db once the HPA took orders-api to 40 pods. Each pod's pg Pool has max: 20, RDS max_connections is 800.",
+   "answer": "40 x 20 = 800 before counting migrations, jobs and replication, so we ran out. Put PgBouncer in transaction pooling mode (default_pool_size 60) in front of the primary, pointed DATABASE_URL at it, and cut per-pod pool max to 5. Transaction mode means no session state, so we removed a `SET search_path` and moved one LISTEN to a direct connection.",
+   "kind": "error",
+   "situation": "Load testing the catalog API at 5x normal traffic before the holiday sale.\n\n[catalog-api-7c9d6f5b8-x2kqp] error: remaining connection slots are reserved for non-replication superuser connections\n[catalog-api-7c9d6f5b8-mm4tz] error: sorry, too many clients already\n    at /app/node_modules/pg-pool/index.js:45:11\n    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)"
+  },
+  {
+   "id": "t22",
+   "channel": "db",
+   "question": "Orders pages got gradually slower over a month and nobody could say which queries were responsible. Postgres 15 on RDS. What's the quickest way to see where DB time goes?",
+   "answer": "pg_stat_statements. It's preloaded on RDS by default, it just wasn't created in our database: `CREATE EXTENSION pg_stat_statements;`. Then `select query, calls, round(total_exec_time) as total_ms, round(mean_exec_time) as avg_ms from pg_stat_statements order by total_exec_time desc limit 20;`. Top entry was a seq scan on order_events by order_id, 41% of total time; one index fixed it.",
+   "kind": "goal",
+   "situation": "The orders screens have been getting slower for weeks and nobody knows why. Can you figure out which database queries are eating up the most time?"
+  },
+  {
+   "id": "t23",
+   "channel": "backend",
+   "question": "auth-gateway can't save sessions: `ReplyError: OOM command not allowed when used memory > 'maxmemory'.` ElastiCache cache.t4g.medium sitting at 100% memory.",
+   "answer": "Two problems: the parameter group had maxmemory-policy noeviction, and sessions were written with plain SET and no expiry, so they piled up for months. Set the policy to volatile-lru, changed writes to `SET key val EX 1209600` (14 days), and ran a one-off SCAN to add TTLs to the 3.1M existing keys. Memory is around 45% now.",
+   "kind": "error",
+   "situation": "Adding items to a cart in staging during a load test.\n\nReplyError: OOM command not allowed when used memory > 'maxmemory'.\n    at parseError (/app/node_modules/.pnpm/redis-parser@3.0.0/node_modules/redis-parser/lib/parser.js:179:12)\n    at parseType (/app/node_modules/.pnpm/redis-parser@3.0.0/node_modules/redis-parser/lib/parser.js:302:14) {\n  command: { name: 'set', args: [ 'cart:usr_8f2k1', '[Object]' ] }\n}"
+  },
+  {
+   "id": "t24",
+   "channel": "backend",
+   "question": "notify-worker runs 3 replicas and each one fired the midnight digest job, so users got 3 digest emails. How do we run it exactly once without dropping to 1 replica?",
+   "answer": "Wrap the job in withLock() from @fernway/redis-utils: `await withLock('lock:daily-digest:' + today, { ttlMs: 15 * 60_000 }, sendDigests)`. Under the hood it's SET NX PX with a random token, released by a Lua script that checks the token. Replicas that lose the race just skip. The date in the key also stops a late replica from re-running yesterday's send.",
+   "kind": "goal",
+   "situation": "Customers are getting the daily summary email three times. I think it's because we run several copies of the worker. Can you make sure it only goes out once a day no matter how many copies are running?"
+  },
+  {
+   "id": "t25",
+   "channel": "kafka",
+   "question": "orders-api producer fails on large orders: `KafkaJSProtocolError: The request included a message larger than the max message size the server will accept`. Full payload with line items is ~1.6 MB, MSK limit is the default 1 MB.",
+   "answer": "Didn't want to raise message.max.bytes cluster-wide. When the serialized event is over 900 kB, @fernway/events now uploads it to s3://fernway-event-payloads/<topic>/<event_id>.json and sends a small event with `payloadRef` instead of `items`. Consumers call resolvePayload(event), which fetches from S3 when payloadRef is set.",
+   "kind": "error",
+   "situation": "Publishing catalog import events for a supplier with a huge product feed.\n\n{\"level\":\"ERROR\",\"timestamp\":\"2026-11-19T16:02:11.482Z\",\"logger\":\"kafkajs\",\"message\":\"[Producer] The request included a message larger than the max message size the server will accept\",\"retryCount\":0,\"retryTime\":284}\nKafkaJSProtocolError: The request included a message larger than the max message size the server will accept\n    at createErrorFromCode (/app/node_modules/kafkajs/src/protocol/error.js:581:10)"
+  },
+  {
+   "id": "t26",
+   "channel": "kafka",
+   "question": "billing-svc consumer had a fee bug from Tuesday ~14:00 UTC until the fix shipped Thursday morning. Need to reprocess exactly that window of payments.settled. How do we rewind the consumer group?",
+   "answer": "The handler upserts by payment_id, so a replay is safe. Scale billing-svc to 0 (offsets can only be reset on an empty group), then `kafka-consumer-groups.sh --bootstrap-server $MSK_BROKERS --command-config client.properties --group billing-svc --topic payments.settled --reset-offsets --to-datetime 2026-11-17T14:00:00.000 --execute` and scale back up. Do a --dry-run first to check offsets.",
+   "kind": "goal",
+   "situation": "The invoicing consumer was applying discounts twice from Monday afternoon until we shipped the fix today. Can you push those events through it again so the invoices come out right?"
+  },
+  {
+   "id": "t27",
+   "channel": "kafka",
+   "question": "Wanted to add `currency` to the OrderCreated Avro schema on orders.created.v2 without breaking the four services that already consume it.",
+   "answer": "The subject orders.created.v2-value is on BACKWARD compatibility in Schema Registry, so a new field needs a default: `{\"name\": \"currency\", \"type\": \"string\", \"default\": \"USD\"}`. `pnpm schemas:check` hits the registry's compatibility endpoint in CI. Ship consumers that read the field first, then the producer; consumers still on the old schema just ignore it.",
+   "kind": "goal",
+   "situation": "I want the order-placed event to also say what currency the order was in. How do I add that without breaking the other teams' services that already listen to it?"
+  },
+  {
+   "id": "t28",
+   "channel": "infra",
+   "question": "`terraform plan` in infra/envs/prod: `Error acquiring the state lock`, `ConditionalCheckFailedException: The conditional request failed`. The CI run that took the lock was cancelled two hours ago.",
+   "answer": "The cancelled run left its lock item in the DynamoDB lock table. Read the Lock Info in the error (Who, Created), confirm nothing is actually applying, then `terraform force-unlock <ID from the error>`. To stop it recurring we added `concurrency: { group: terraform-prod, cancel-in-progress: false }` to the workflow so runs queue instead of getting cancelled mid-apply.",
+   "kind": "error",
+   "situation": "Planning a change to the staging RDS instance size.\n\n$ terraform -chdir=infra/envs/staging plan\n│ Error: Error acquiring the state lock\n│ Error message: operation error DynamoDB: PutItem, https response error StatusCode: 400, RequestID: 8KQJ2N0V1H3R5T7Y9B2D4F6G8J, ConditionalCheckFailedException: The conditional request failed\n│ Lock Info:\n│   ID:        4c2e8a1f-93b7-4d06-a5e2-1f7c9b3d8e40\n│   Who:       runner@fv-gha-runner-8x2k"
+  },
+  {
+   "id": "t29",
+   "channel": "infra",
+   "question": "exports-svc has a long-lived IAM user key in its env (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY) to write CSVs to S3. Security wants static keys out of workloads. What's the setup on our EKS clusters?",
+   "answer": "EKS Pod Identity. In infra/modules/service-iam: an IAM role with s3:PutObject on arn:aws:s3:::fernway-exports-prod/*, plus `aws_eks_pod_identity_association` for namespace exports and service account exports-svc. Removed both env vars; AWS SDK v3 finds the pod credentials automatically. Then deactivated and deleted the old user key.",
+   "kind": "goal",
+   "situation": "Security flagged that the exports service has an AWS key pasted into its config so it can save files to our bucket. Can you set it up the proper way so there's no key to leak?"
+  },
+  {
+   "id": "t30",
+   "channel": "infra",
+   "question": "terraform apply for the new assets bucket: `Error: creating S3 Bucket (fernway-assets-dev) ACL: operation error S3: PutBucketAcl, https response error StatusCode: 400, api error AccessControlListNotSupported: The bucket does not allow ACLs`.",
+   "answer": "New buckets default to Object Ownership = BucketOwnerEnforced, which disables ACLs, so the module's `aws_s3_bucket_acl` with acl = \"private\" can't apply. Deleted that resource from modules/s3 and added `aws_s3_bucket_ownership_controls` with object_ownership = \"BucketOwnerEnforced\" explicitly. Access goes through the bucket policy only. The ACL block was left over from 2022.",
+   "kind": "error",
+   "situation": "Creating a bucket for the new log archive with our s3 module.\n\n│ Error: creating S3 Bucket (fernway-log-archive-staging) ACL: operation error S3: PutBucketAcl, https response error StatusCode: 400, RequestID: 2B7X9KQ4M1P3, HostID: Yk9xT2pRbE1uWg==, api error AccessControlListNotSupported: The bucket does not allow ACLs\n│ \n│   with module.log_archive.aws_s3_bucket_acl.this,\n│   on ../../modules/s3/main.tf line 14, in resource \"aws_s3_bucket_acl\" \"this\":"
+  },
+  {
+   "id": "t31",
+   "channel": "ci",
+   "question": "orders-api deploy job fails at aws-actions/configure-aws-credentials@v4: `Could not assume role with OIDC: Not authorized to perform sts:AssumeRoleWithWebIdentity`. Broke when we added `environment: production` to the job. Trust policy allows `repo:fernway/orders-api:ref:refs/heads/main`.",
+   "answer": "Once a job targets an environment, the OIDC token's sub claim becomes `repo:fernway/orders-api:environment:production` instead of the ref form, so the trust condition stopped matching. Updated the StringLike condition on token.actions.githubusercontent.com:sub in infra/modules/gha-oidc-role. The job still needs `permissions: id-token: write`.",
+   "kind": "error",
+   "situation": "Adding a staging environment with required reviewers to the catalog-api deploy workflow.\n\nRun aws-actions/configure-aws-credentials@v4\n  with:\n    role-to-assume: arn:aws:iam::210987654321:role/gha-catalog-api-deploy\n    aws-region: us-east-1\nError: Could not assume role with OIDC: Not authorized to perform sts:AssumeRoleWithWebIdentity"
+  },
+  {
+   "id": "t32",
+   "channel": "ci",
+   "question": "PR CI spends ~5 of its 11 minutes in `pnpm install` because every job downloads every package from scratch. How are we supposed to cache deps in Actions?",
+   "answer": "In our composite action .github/actions/setup: pnpm/action-setup first, then actions/setup-node@v4 with `cache: pnpm` and `node-version-file: .nvmrc`. setup-node caches the pnpm store keyed on the hash of pnpm-lock.yaml and restores it on the next run. Install is ~40s on a cache hit; a lockfile change just means one cold run.",
+   "kind": "goal",
+   "situation": "Our pull request checks take forever and most of it is downloading the same packages every single time. Can you make CI reuse them between runs?"
+  },
+  {
+   "id": "t33",
+   "channel": "ci",
+   "question": "coverage-comment step fails on every PR since Monday: `HttpError: Resource not accessible by integration` from actions/github-script calling github.rest.issues.createComment. Workflow file hasn't changed.",
+   "answer": "The org switched the default GITHUB_TOKEN permissions to read-only. Give the job explicit permissions: `permissions: { contents: read, pull-requests: write }`. PR comments go through the issues API, but pull-requests: write is enough for them. PRs from forks still get a read-only token whatever you set; that's by design.",
+   "kind": "error",
+   "situation": "Adding a step that labels PRs by which apps they touch.\n\nRun actions/github-script@v7\nRequestError [HttpError]: Resource not accessible by integration\n    at /home/runner/work/_actions/actions/github-script/v7/dist/index.js:9537:21\nError: Unhandled error: HttpError: Resource not accessible by integration"
+  },
+  {
+   "id": "t34",
+   "channel": "ci",
+   "question": "Writing release notes to $GITHUB_ENV fails: `Error: Unable to process file command 'env' successfully.` then `Error: Invalid format '3f9c1d2 Fix refund rounding'`. Step: `echo \"NOTES=$(git log --oneline v1.8.0..HEAD)\" >> $GITHUB_ENV`.",
+   "answer": "Multi-line values need the delimiter syntax, otherwise every extra line gets parsed as its own NAME=value. Use `{ echo 'NOTES<<EOF_NOTES'; git log --oneline v1.8.0..HEAD; echo 'EOF_NOTES'; } >> \"$GITHUB_ENV\"` and pick a delimiter that can't appear in the content. $GITHUB_OUTPUT takes the same format.",
+   "kind": "error",
+   "situation": "Passing the list of changed migrations to a later step of the deploy workflow.\n\nRun echo \"MIGRATIONS=$(git diff --name-only origin/main -- db/migrations)\" >> $GITHUB_ENV\nError: Unable to process file command 'env' successfully.\nError: Invalid format 'db/migrations/1795290212000_add-refund-reason.sql'"
+  },
+  {
+   "id": "t35",
+   "channel": "ci",
+   "question": "Docs-only PRs in fernway/web can never merge: the required `test` check sits waiting for status forever, because the workflow has `paths-ignore: ['docs/**', '**/*.md']` and never starts.",
+   "answer": "A required check from a workflow that path filtering skipped never reports, so GitHub keeps waiting. Removed paths-ignore so the workflow always runs; a first job uses dorny/paths-filter to output `code`, and the test job has `if: needs.changes.outputs.code == 'true'`. A job skipped by `if:` reports success, so docs PRs merge in ~20s.",
+   "kind": "goal",
+   "situation": "PRs that only change the README or docs get stuck forever waiting for checks and can't be merged. Can you fix that, but without running the whole test suite on them?"
+  },
+  {
+   "id": "t36",
+   "channel": "platform",
+   "question": "catalog-api docker build fails at `COPY dist ./dist`: `failed to solve: failed to compute cache key: failed to calculate checksum of ref ...: \"/dist\": not found`. dist is definitely there after pnpm build.",
+   "answer": "dist is in .dockerignore (on purpose, so stale local builds never ship), so the build context doesn't contain it. Build inside the image instead: a `build` stage runs `pnpm --filter catalog-api build`, and the runtime stage does `COPY --from=build /repo/apps/catalog-api/dist ./dist`. Local and CI images are now built the same way.",
+   "kind": "error",
+   "situation": "Building the notify-worker image locally to test an email template change.\n\n => ERROR [runtime 5/6] COPY dist/ ./dist/                                    0.0s\n------\n > [runtime 5/6] COPY dist/ ./dist/:\n------\nERROR: failed to solve: failed to compute cache key: failed to calculate checksum of ref 0b8e1f6c-3d2a-4c57-9e1b-7a6d5c4b3a21::k2j8x9m1q4r7t0v3: \"/dist\": not found"
+  },
+  {
+   "id": "t37",
+   "channel": "platform",
+   "question": "orders-api image is 1.9 GB (the whole monorepo's node_modules, dev deps included) and cold pulls on fresh nodes take ~90s during scale-ups.",
+   "answer": "Multi-stage Dockerfile: the build stage installs and builds, then `pnpm --filter orders-api deploy --prod /out` copies just orders-api with its production deps, workspace packages included. Runtime stage is node:22-slim with `COPY --from=build /out /app`. Image went to 210 MB and pulls take ~8s.",
+   "kind": "goal",
+   "situation": "The orders service container image is massive and new servers take over a minute to download it when traffic spikes. Can you shrink it?"
+  },
+  {
+   "id": "t38",
+   "channel": "platform",
+   "question": "New notify-worker pods crash on start, logs only say `exec /usr/local/bin/docker-entrypoint.sh: exec format error`. I built and pushed the hotfix image from my M3 laptop with plain `docker build && docker push`.",
+   "answer": "Built natively on Apple silicon, so the image is arm64 and the EKS nodes are amd64. Rebuild with `docker buildx build --platform linux/amd64 -t <ecr>/notify-worker:hotfix-2 --push .`. Better: let the release workflow build it, it targets linux/amd64. `docker buildx imagetools inspect <image>` shows which platform you pushed.",
+   "kind": "error",
+   "situation": "Rolling out a quick fix to the reports job that I built and pushed myself.\n\n$ kubectl logs reports-job-29384710-k7xqp -n data\nexec /usr/local/bin/python: exec format error\n$ kubectl get pod reports-job-29384710-k7xqp -n data\nNAME                         READY   STATUS   RESTARTS   AGE\nreports-job-29384710-k7xqp   0/1     Error    0          14s"
+  },
+  {
+   "id": "t39",
+   "channel": "platform",
+   "question": "thumbs-svc pods restart every few hours: describe shows `Reason: OOMKilled, Exit Code: 137`, limit 256Mi. No heap out of memory error in the logs, and the JS heap metric stays under 90 MB.",
+   "answer": "The memory was off-heap: sharp/libvips buffers for resizing, which V8 doesn't count, so RSS crossed 256Mi without any heap error and the kernel killed it. Set `sharp.concurrency(1)` and `sharp.cache(false)`, and raised the limit to 512Mi (request 384Mi). RSS peaks around 330Mi now. Watch container_memory_working_set_bytes, not heap used.",
+   "kind": "error",
+   "situation": "Looking into why the avatar upload service keeps restarting in staging.\n\n$ kubectl describe pod avatar-svc-6d8f9c7b5-q2wzn -n media | grep -A4 'Last State'\n    Last State:     Terminated\n      Reason:       OOMKilled\n      Exit Code:    137\n      Started:      Thu, 19 Nov 2026 09:12:44 +0000"
+  },
+  {
+   "id": "t40",
+   "channel": "platform",
+   "question": "During the us-east-1a incident all three checkout-api pods were in that zone, so checkout was fully down while 1b and 1c were healthy.",
+   "answer": "Added `topologySpreadConstraints` to the deployment: maxSkew 1, topologyKey topology.kubernetes.io/zone, whenUnsatisfiable DoNotSchedule, labelSelector app: checkout-api. Raised HPA minReplicas to 3 and added a PodDisruptionBudget with minAvailable 2. Pods now land one per zone.",
+   "kind": "goal",
+   "situation": "When Amazon had problems in one of its data centers last week, every copy of our checkout service happened to be running there and checkout went down completely. Can you make sure the copies are spread out?"
+  },
+  {
+   "id": "t41",
+   "channel": "platform",
+   "question": "catalog-api pods never go Ready: `Readiness probe failed: Get \"http://10.42.3.18:8080/healthz\": dial tcp 10.42.3.18:8080: connect: connection refused`. App log says `Server listening at http://127.0.0.1:8080`.",
+   "answer": "fastify listens on localhost unless told otherwise, so only connections from inside the container get through, and the kubelet probes the pod IP. Changed it to `app.listen({ port: 8080, host: '0.0.0.0' })`. Also check for a `HOST=localhost` left in env from local dev; it does the same thing.",
+   "kind": "error",
+   "situation": "Deploying the new pricing service to the dev cluster for the first time.\n\n  Warning  Unhealthy  12s (x9 over 52s)  kubelet  Readiness probe failed: Get \"http://10.42.7.231:3000/ready\": dial tcp 10.42.7.231:3000: connect: connection refused\n$ kubectl logs pricing-api-5b9c8d7f6-tz8rm | tail -1\n{\"level\":30,\"time\":1795403311223,\"msg\":\"Server listening at http://127.0.0.1:3000\"}"
+  },
+  {
+   "id": "t42",
+   "channel": "platform",
+   "question": "Releases depend on someone running `pnpm migrate up` against prod by hand before syncing orders-api in Argo CD. Want migrations to run automatically, before the new pods start.",
+   "answer": "Added a Job to the orders-api chart with annotations `argocd.argoproj.io/hook: PreSync` and `argocd.argoproj.io/hook-delete-policy: BeforeHookCreation`. Same image tag as the release, command `node dist/migrate.js up`. If it fails the sync stops and old pods keep serving. Migrations have to stay backward compatible, since old pods run on the new schema during rollout.",
+   "kind": "goal",
+   "situation": "Right now someone has to remember to update the database by hand before every release of the orders service. Can the database changes just happen automatically as part of the deploy, before the new version starts?"
+  },
+  {
+   "id": "t43",
+   "channel": "testing",
+   "question": "admin Jest tests fail after adding nanoid 5: `SyntaxError: Cannot use import statement outside a module` in node_modules/.pnpm/nanoid@5.0.9/node_modules/nanoid/index.js. nanoid is already excepted in transformIgnorePatterns (`node_modules/(?!nanoid)`).",
+   "answer": "With pnpm the real file sits under node_modules/.pnpm/nanoid@5.0.9/node_modules/nanoid and Jest checks the real path, so `node_modules/(?!nanoid)` matches at the .pnpm segment and the file stays ignored. Except by .pnpm folder name instead: `transformIgnorePatterns: ['/node_modules/.pnpm/(?!nanoid@)']`, and make sure your transformer handles .js (ts-jest needs allowJs).",
+   "kind": "error",
+   "situation": "Running the admin app tests after adding a concurrency limit to bulk uploads.\n\n FAIL  src/features/uploads/bulkUpload.test.ts\n  ● Test suite failed to run\n    /repo/node_modules/.pnpm/p-limit@6.1.0/node_modules/p-limit/index.js:1\n    ({\"Object.<anonymous>\":function(module,exports,require,__dirname,__filename,jest){import Queue from 'yocto-queue';\n    SyntaxError: Cannot use import statement outside a module"
+  },
+  {
+   "id": "t44",
+   "channel": "testing",
+   "question": "orders-api integration tests are flaky when Vitest runs files in parallel: tests truncate tables out from under each other on the shared orders_test database.",
+   "answer": "Give each worker its own DB. globalSetup creates orders_test_template and migrates it once. tests/setup-db.ts (setupFiles) runs `CREATE DATABASE orders_test_${process.env.VITEST_POOL_ID} TEMPLATE orders_test_template` if it doesn't exist and points DATABASE_URL at it. Cloning a template takes ~200ms vs ~6s to migrate. Suite went from flaky 3 min to stable 70s.",
+   "kind": "goal",
+   "situation": "Our backend tests pass when I run them one at a time but fail randomly when they all run together, I think because they share the same test database. Can you stop them from stepping on each other?"
+  },
+  {
+   "id": "t45",
+   "channel": "testing",
+   "question": "ledger-jobs pytest: everything after the first test fails with `RuntimeError: Task <Task pending ...> got Future <Future pending> attached to a different loop`. Session-scoped async engine fixture (asyncpg), pytest-asyncio 0.24.",
+   "answer": "Each test ran on a fresh event loop (function scope is the default) while the engine was created on the first test's loop. Set `asyncio_default_fixture_loop_scope = \"session\"` under [tool.pytest.ini_options] and mark tests `@pytest.mark.asyncio(loop_scope=\"session\")` (we add it to every test from a pytest_collection_modifyitems hook in conftest.py), so fixtures and tests share one loop.",
+   "kind": "error",
+   "situation": "Adding async tests for the payouts reconciliation module.\n\n$ uv run pytest tests/test_payouts.py\nFAILED tests/test_payouts.py::test_marks_unmatched - RuntimeError: Task <Task pending name='Task-12' coro=<test_marks_unmatched() running at /app/tests/test_payouts.py:41> cb=[_run_until_complete_cb() at /usr/local/lib/python3.12/asyncio/base_events.py:182]> got Future <Future pending cb=[BaseProtocol._on_waiter_completed()]> attached to a different loop\n========================= 1 failed, 1 passed in 0.84s ========================="
+  },
+  {
+   "id": "t46",
+   "channel": "testing",
+   "question": "Some apps/web unit tests were quietly calling real third-party endpoints (geocoding, the Stripe.js loader) and failed whenever the CI network was flaky. Want any outbound request in tests to fail fast.",
+   "answer": "src/test/setup.ts starts an msw server for every test file: `const server = setupServer(...handlers)`, `beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))`, resetHandlers in afterEach, close in afterAll. A request with no handler now fails the test and prints the URL, so leaks show up immediately. Shared handlers live in src/test/handlers.ts.",
+   "kind": "goal",
+   "situation": "Some of our frontend tests secretly call real outside services and fail whenever the internet is slow. Can you make sure tests never reach out to the real internet?"
+  },
+  {
+   "id": "t47",
+   "channel": "build",
+   "question": "Renovate bumped eslint to 9.14 and `pnpm lint` now fails in every package: `ESLint couldn't find an eslint.config.(js|mjs|cjs) file.` All packages still have .eslintrc.cjs extending @fernway/eslint-config.",
+   "answer": "ESLint 9 reads flat config only by default. @fernway/eslint-config 4.x exports flat configs, so each package got an eslint.config.js: `import fernway from '@fernway/eslint-config'; export default [...fernway.react, { ignores: ['dist'] }];` and the .eslintrc.cjs files went away. ESLINT_USE_FLAT_CONFIG=false works as a stopgap, but v10 drops it.",
+   "kind": "error",
+   "situation": "Running lint on the billing service before opening a PR.\n\n$ pnpm --filter billing-svc lint\nOops! Something went wrong! :(\nESLint: 9.17.0\nESLint couldn't find an eslint.config.(js|mjs|cjs) file."
+  },
+  {
+   "id": "t48",
+   "channel": "build",
+   "question": "Apps keep importing deep paths like `@fernway/ui/src/components/Table/useSort`, which breaks every time packages/ui gets refactored. Want those imports blocked before merge.",
+   "answer": "Added to @fernway/eslint-config: `'no-restricted-imports': ['error', { patterns: [{ group: ['@fernway/*/src/*', '@fernway/*/dist/*'], message: 'Import from the package entry, e.g. @fernway/ui' }] }]`. Lint is a required check, so these can't merge. packages/ui also got an `exports` map, so deep paths fail at build time too.",
+   "kind": "goal",
+   "situation": "People keep reaching into the internals of the shared component library instead of using what it exports, and then their pages break when we reorganize it. Can we stop that kind of import from getting merged?"
+  },
+  {
+   "id": "t49",
+   "channel": "observability",
+   "question": "billing-svc stopped producing HTTP and pg spans after the ESM switch. Startup warns: `Module http has been loaded before @opentelemetry/instrumentation-http so it might not work, please initialize it before requiring http`. tracing.ts is the first import in server.ts.",
+   "answer": "Under ESM, OTel's require hooks never see the imports; it needs its ESM loader hook registered before the app's module graph loads, and an import inside server.ts is too late. Start with `node --import ./dist/instrumentation.js dist/server.js`; instrumentation.js calls `register('@opentelemetry/instrumentation/hook.mjs', import.meta.url)` then sdk.start(). http, pg and kafkajs spans are back.",
+   "kind": "error",
+   "situation": "Checking why traces from the notifications service stopped showing up after the ESM migration.\n\n{\"level\":\"warn\",\"msg\":\"Module http has been loaded before @opentelemetry/instrumentation-http so it might not work, please initialize it before requiring http\"}\n{\"level\":\"warn\",\"msg\":\"Module kafkajs has been loaded before @opentelemetry/instrumentation-kafkajs so it might not work, please initialize it before requiring kafkajs\"}"
+  },
+  {
+   "id": "t50",
+   "channel": "observability",
+   "question": "Traces stopped at orders-api's Kafka produce call: the billing-svc consumer span showed up as its own root trace in Tempo, so we couldn't follow an order end to end.",
+   "answer": "kafkajs isn't auto-instrumented in our setup, so nothing carried the context across. Producer: `propagation.inject(context.active(), headers)` into the message headers before send. Consumer: `propagation.extract(ROOT_CONTEXT, message.headers, getter)` with a getter returning `headers[key]?.toString()` (kafkajs hands you Buffers), then start the span with that context.",
+   "kind": "goal",
+   "situation": "In the tracing tool, a checkout request stops at the API and whatever happens in the downstream worker shows up as a totally separate trace. Can you connect them so I can follow one checkout all the way through?"
+  },
+  {
+   "id": "t51",
+   "channel": "frontend",
+   "question": "Needed to release the new checkout UI to ~10% of organizations first, ramp up over a week, and be able to turn it off instantly without a deploy.",
+   "answer": "Registered `checkout.new-ui` in packages/flags/flags.yaml with `default: false` and a rule `{ attribute: org_id, rollout: 10 }`, then `pnpm flags:gen` for the typed key. React: `useFlag('checkout.new-ui')`. Node: `flags.isEnabled('checkout.new-ui', { orgId })`. Bucketing hashes org_id, so an org stays in as the percentage grows. Ramp or kill it in the flags console, no deploy.",
+   "kind": "goal",
+   "situation": "We want to turn on the redesigned checkout for a small slice of customers first, maybe one in ten, and then slowly give it to everyone. Can you set that up so we can also switch it off quickly if something goes wrong?"
+  },
+  {
+   "id": "t52",
+   "channel": "testing",
+   "question": "Vitest tests for OrderSummary broke after I gated a section behind useFlag: `Error: useFlag must be used within <FlagProvider>`. The page works fine in the browser.",
+   "answer": "Those tests call plain `render()` from Testing Library, which has no providers. Use `renderWithProviders()` from src/test/utils.tsx; it wraps the tree in FlagProvider with a static client. Set flags per test: `renderWithProviders(<OrderSummary />, { flags: { 'orders.split-shipments': true } })`.",
+   "kind": "error",
+   "situation": "Writing a test for the refund dialog after putting the new layout behind a flag.\n\n FAIL  src/features/refunds/RefundDialog.test.tsx > RefundDialog > shows partial refund option\nError: useFlag must be used within <FlagProvider>\n ❯ useFlag ../../packages/flags/src/react.ts:27:11\n ❯ RefundDialog src/features/refunds/RefundDialog.tsx:19:21"
+  },
+  {
+   "id": "t53",
+   "channel": "auth",
+   "question": "Right after the auth-gateway signing key rotation, catalog-api rejects every token with `JWKSNoMatchingKey: no applicable key found in the JSON Web Key Set`. orders-api is fine.",
+   "answer": "catalog-api loaded the JWKS once at boot with createLocalJWKSet, so it never learned the new kid. Switched to jose's `createRemoteJWKSet(new URL('https://auth.internal.fernway.dev/.well-known/jwks.json'))`, which refetches when it sees an unknown kid (with a cooldown). Restarting pods works short term; orders-api was already on the remote set.",
+   "kind": "error",
+   "situation": "Investigating why everyone gets logged out of the admin app whenever the auth keys rotate.\n\n{\"level\":50,\"svc\":\"admin-bff\",\"msg\":\"token verification failed\",\"err\":{\"type\":\"JWKSNoMatchingKey\",\"message\":\"no applicable key found in the JSON Web Key Set\",\"code\":\"ERR_JWKS_NO_MATCHING_KEY\"}}\n{\"level\":30,\"svc\":\"admin-bff\",\"msg\":\"request completed\",\"statusCode\":401,\"url\":\"/api/me\"}"
+  },
+  {
+   "id": "t54",
+   "channel": "auth",
+   "question": "reports-job called billing-svc with a shared static secret in an `X-Internal-Key` header, and the same value is used by five services. Wanted per-service identity and scoped access instead.",
+   "answer": "reports-job is now an OAuth client in auth-gateway (clients.yaml: client_id reports-job, scopes billing:read). It does the client_credentials grant against /oauth/token, caches the token until 60s before exp, and sends it as Bearer. billing-svc verifies it against the JWKS and checks `aud: billing-api` plus the scope. Client secret lives in Secrets Manager; X-Internal-Key is gone.",
+   "kind": "goal",
+   "situation": "The reporting job talks to the billing API using one shared password that several other services also use. Can you change it so each service proves who it is and only gets the access it needs?"
+  },
+  {
+   "id": "t55",
+   "channel": "auth",
+   "question": "Google sign-in fails on every PR preview (pr-1234.preview.fernway.dev) with `Error 400: redirect_uri_mismatch`. Works on staging.",
+   "answer": "Google needs every redirect URI registered exactly and doesn't take wildcards, so per-PR hosts can't be listed. Previews now send the OAuth redirect to one fixed callback, https://auth.preview.fernway.dev/callback (registered once), with the PR host carried in the signed `state`. The callback finishes the code exchange and redirects back after checking the host matches *.preview.fernway.dev.",
+   "kind": "error",
+   "situation": "Testing the new onboarding flow on the preview link for my branch.\n\nAccess blocked: This app's request is invalid\nError 400: redirect_uri_mismatch\nYou can't sign in because this app sent an invalid request. If you're the developer of Fernway Dev, see error details.\nRequest details: redirect_uri=https://pr-2871.preview.fernway.dev/auth/callback/google"
+  },
+  {
+   "id": "t56",
+   "channel": "auth",
+   "question": "Customers coming back from Stripe Checkout to /checkout/complete were landing on the login page instead. Session cookie is set by auth-gateway with SameSite=Strict.",
+   "answer": "Strict cookies aren't sent on a navigation that starts on another site, and the redirect back from checkout.stripe.com is exactly that, so the first request arrived with no session. Changed the session cookie to `SameSite=Lax` (still Secure and HttpOnly); Lax cookies are sent on top-level GET navigations. POSTs are still covered by our CSRF token check.",
+   "kind": "goal",
+   "situation": "Several customers say that after they pay, they end up on the sign-in page instead of the order confirmation. Can you figure out why and fix it?"
+  },
+  {
+   "id": "t57",
+   "channel": "payments",
+   "question": "Every Stripe webhook to billing-svc fails: `StripeSignatureVerificationError: No signatures found matching the expected signature for payload. Are you passing the raw request body you received from Stripe?` Secret is correct, checked twice.",
+   "answer": "fastify had already parsed the JSON and we passed JSON.stringify(request.body) to constructEvent, which never matches the bytes Stripe signed. Put the webhook route in its own plugin with `addContentTypeParser('application/json', { parseAs: 'buffer' }, (req, body, done) => done(null, body))` and pass that Buffer to stripe.webhooks.constructEvent. Other routes keep normal JSON parsing.",
+   "kind": "error",
+   "situation": "Testing the new dispute webhook handler against Stripe test mode.\n\n[billing-svc] POST /webhooks/stripe 400 12ms\n[billing-svc] StripeSignatureVerificationError: No signatures found matching the expected signature for payload. Are you passing the raw request body you received from Stripe?\n Learn more about webhook signing and explore webhook integration examples for various frameworks at https://docs.stripe.com/webhooks/signature"
+  },
+  {
+   "id": "t58",
+   "channel": "payments",
+   "question": "Two customers were charged twice last week: the PaymentIntent create call to Stripe timed out on our side, our retry wrapper fired again, and both requests succeeded at Stripe.",
+   "answer": "Send an idempotency key derived from our own data so a retry is the same request as far as Stripe is concerned: `stripe.paymentIntents.create(params, { idempotencyKey: 'pi-create:' + order.id + ':' + order.paymentAttempt })`. Stripe replays the original response for 24h. paymentAttempt only increments when the customer actually tries again (new card), never on network retries.",
+   "kind": "goal",
+   "situation": "A few customers got charged twice when our connection to the payment provider was slow and the request got retried. Make sure a retry can never charge someone a second time."
+  },
+  {
+   "id": "t59",
+   "channel": "payments",
+   "question": "How do you exercise billing-svc's webhook handlers (refunds, disputes) on your laptop without deploying to staging?",
+   "answer": "Stripe CLI, logged into the test-mode account: `stripe listen --forward-to localhost:4010/webhooks/stripe`. It prints a whsec_ signing secret; put that in STRIPE_WEBHOOK_SECRET in billing-svc's .env.local and restart. Then fire events with `stripe trigger charge.refunded` or `stripe trigger charge.dispute.created`.",
+   "kind": "goal",
+   "situation": "How can I check that the refund email goes out when a refund happens, on my own machine, without pushing anything to staging first?"
+  },
+  {
+   "id": "t60",
+   "channel": "backend",
+   "question": "Frontend devs were hand-writing fetch calls and response types for catalog-api, and they drifted from the real API every few weeks.",
+   "answer": "catalog-api already serves its OpenAPI spec (generated from the zod route schemas) at /openapi.json. `pnpm --filter @fernway/catalog-client gen` runs openapi-typescript into src/schema.d.ts, and the package exports an openapi-fetch client, so `client.GET('/products/{id}', { params: { path: { id } } })` is fully typed. CI fails if the generated file is out of date.",
+   "kind": "goal",
+   "situation": "Every frontend developer writes their own code and types for calling the product API, and it keeps getting out of sync when the API changes. Can we get the types to come straight from the API itself?"
+  }
+ ],
+ "distractors": [
+  {
+   "id": "d001",
+   "channel": "build",
+   "question": "Fresh clone, `pnpm install` dies with ERR_PNPM_PEER_DEP_ISSUES  Unmet peer dependencies: @fernway/ui > react-day-picker 8.10.1: unmet peer react@\"^16.8.0 || ^17.0.0 || ^18.0.0\": found 19.0.0. Did someone turn on strict peer deps?",
+   "answer": "Yes, strict-peer-dependencies=true landed in .npmrc last week. react-day-picker 8 runs fine on React 19, so rather than turning strictness off we added `pnpm.peerDependencyRules.allowedVersions: { \"react-day-picker>react\": \"19\" }` to the root package.json."
+  },
+  {
+   "id": "d002",
+   "channel": "build",
+   "question": "catalog-api Docker build fails at `pnpm install --frozen-lockfile` with ERR_PNPM_FETCH_404  GET https://registry.npmjs.org/@fernway%2Fcontracts: Not Found - 404. Works on my machine.",
+   "answer": "The builder stage doesn't have the .npmrc that maps the @fernway scope to our private registry, so pnpm asks the public one. COPY .npmrc before install and pass the token as a BuildKit secret: `RUN --mount=type=secret,id=npm_token NPM_TOKEN=$(cat /run/secrets/npm_token) pnpm install --frozen-lockfile`. Never bake the token into a layer."
+  },
+  {
+   "id": "d003",
+   "channel": "build",
+   "question": "Anyone else getting pnpm-lock.yaml diffs that only reorder entries under `importers:` after a plain install? Renovate PRs keep conflicting on it.",
+   "answer": null
+  },
+  {
+   "id": "d004",
+   "channel": "build",
+   "question": "notify-worker Docker build broke at `corepack enable && pnpm install`: Internal Error: Cannot find matching keyid: {\"signatures\":[...],\"keys\":[...]}. Base image node:20.11-slim, nothing changed in our Dockerfile.",
+   "answer": "The corepack bundled with that Node release has stale npm signing keys, so it rejects newer pnpm tarballs. Add `RUN npm install -g corepack@latest` before `corepack enable`, or move to a newer node:20 base that ships corepack 0.31 or later."
+  },
+  {
+   "id": "d005",
+   "channel": "build",
+   "question": "Should the two legacy repos still on yarn 1 also get a packageManager field? Not sure corepack plays well with yarn classic and their CI uses a global yarn install.",
+   "answer": null
+  },
+  {
+   "id": "d006",
+   "channel": "build",
+   "question": "`pnpm dlx @fernway/scaffold new-service` keeps running last week's version of our scaffolder even though 2.4.0 is published.",
+   "answer": "pnpm dlx caches packages for a day (dlx-cache-max-age, in minutes, default 1440). Pass the version explicitly, `pnpm dlx @fernway/scaffold@2.4.0 new-service`, or set `dlx-cache-max-age=0` in your ~/.npmrc."
+  },
+  {
+   "id": "d007",
+   "channel": "frontend",
+   "question": "TS2307: Cannot find module './logo.svg' or its corresponding type declarations, in apps/web after the Vite 6 upgrade. The import works at runtime.",
+   "answer": "The cleanup PR deleted src/vite-env.d.ts, which holds `/// <reference types=\"vite/client\" />`. That reference is what declares *.svg, *.css and import.meta.env for TS. Restored the file and typecheck passes."
+  },
+  {
+   "id": "d008",
+   "channel": "backend",
+   "question": "TS7016: Could not find a declaration file for module 'pg-copy-streams'. '/repo/node_modules/.pnpm/pg-copy-streams@6.0.6/node_modules/pg-copy-streams/index.js' implicitly has an 'any' type.",
+   "answer": "That package ships no types. `pnpm add -D @types/pg-copy-streams --filter orders-api` fixed it. If a package has no @types either, add `declare module 'name';` in src/types/shims.d.ts rather than turning off noImplicitAny."
+  },
+  {
+   "id": "d009",
+   "channel": "build",
+   "question": "Why does `tsc --build` in packages/shared emit .d.ts files into src/ instead of dist/ on the Windows runner only? declarationDir is set in tsconfig.build.json.",
+   "answer": null
+  },
+  {
+   "id": "d010",
+   "channel": "frontend",
+   "question": "Vite dev server: `[vite] Internal server error: Failed to resolve import \"@/components/Table\" from \"src/pages/Orders.tsx\". Does the file exist?` The alias works in the editor.",
+   "answer": "tsconfig `paths` only feeds the type checker. Vite needs its own alias: `resolve: { alias: { '@': path.resolve(__dirname, 'src') } }` in vite.config.ts, or add vite-tsconfig-paths so both read the same mapping."
+  },
+  {
+   "id": "d011",
+   "channel": "frontend",
+   "question": "import.meta.env.VITE_SENTRY_DSN is undefined in the staging build of apps/web but fine locally. It's set as a GitHub environment secret. Anyone seen this?",
+   "answer": null
+  },
+  {
+   "id": "d012",
+   "channel": "frontend",
+   "question": "`Uncaught ReferenceError: global is not defined` in the browser after adding amazon-cognito-identity-js to apps/web (Vite 5).",
+   "answer": "That library expects Node's `global`. Added `define: { global: 'globalThis' }` to vite.config.ts. It maps that one identifier only, nothing else from Node leaks in."
+  },
+  {
+   "id": "d013",
+   "channel": "frontend",
+   "question": "Vite build warns `(!) src/lib/flags.ts is dynamically imported by src/App.tsx but also statically imported by src/hooks/useFlag.ts, dynamic import will not move module into another chunk.` Is this a problem?",
+   "answer": "Harmless, but it means the lazy import saves nothing: useFlag already pulls flags.ts into the main chunk. Changed the import in App.tsx to a normal static one and the warning is gone."
+  },
+  {
+   "id": "d014",
+   "channel": "frontend",
+   "question": "Lighthouse on the marketing pages says LCP 4.8s, mostly the 1.2 MB hero PNG. Do we have an image pipeline somewhere, or should I convert these to AVIF by hand?",
+   "answer": null
+  },
+  {
+   "id": "d015",
+   "channel": "frontend",
+   "question": "Since routes were split with React.lazy, users with a tab open across a deploy get `TypeError: Failed to fetch dynamically imported module: https://app.fernway.dev/assets/Reports-Bk3d9.js`.",
+   "answer": "Deploys deleted the old hashed chunks, so tabs opened earlier can't load them. We now keep the previous release's assets in the bucket for 7 days (no --delete on the S3 sync) and listen for `vite:preloadError` to do a one-time window.location.reload()."
+  },
+  {
+   "id": "d016",
+   "channel": "frontend",
+   "question": "`Warning: Can't perform a React state update on an unmounted component` spam in OrdersTable tests after the fetch resolves. Old React 17 code.",
+   "answer": "The fetch resolves after the test unmounts the table. Switched the effect to an AbortController and abort in its cleanup. React 18 removed that warning entirely, so after the upgrade it's only the leaked request that matters."
+  },
+  {
+   "id": "d017",
+   "channel": "frontend",
+   "question": "`Error: Too many re-renders. React limits the number of renders to prevent an infinite loop.` on the coupon field. Code is `<button onClick={setOpen(true)}>`.",
+   "answer": "That calls setOpen during render instead of on click. Pass a function: `onClick={() => setOpen(true)}`."
+  },
+  {
+   "id": "d018",
+   "channel": "frontend",
+   "question": "React DevTools shows CartProvider re-rendering the entire checkout tree on every keystroke in the address form. Is splitting the context enough, or should cart state move to zustand?",
+   "answer": null
+  },
+  {
+   "id": "d019",
+   "channel": "frontend",
+   "question": "useQuery for ['invoices', orgId] refetches every time the window regains focus and the table flickers. Can we stop that just for invoices?",
+   "answer": "Pass `refetchOnWindowFocus: false` to that useQuery, or set `staleTime: 60_000` so focus refetches are skipped while the data is fresh. Went with staleTime; it still refreshes after a minute."
+  },
+  {
+   "id": "d020",
+   "channel": "frontend",
+   "question": "Proposal: put all React Query defaults (staleTime, retry, gcTime) in src/api/queryClient.ts and stop setting them per hook. Objections before I open the PR?",
+   "answer": null
+  },
+  {
+   "id": "d021",
+   "channel": "frontend",
+   "question": "Optimistic toggle of a task's done flag flashes back to the old value for a split second before settling. Using setQueryData in onMutate.",
+   "answer": "An in-flight refetch was landing after the optimistic write and overwriting it. Call `await queryClient.cancelQueries({ queryKey: ['tasks', listId] })` at the top of onMutate before setQueryData, and invalidate in onSettled."
+  },
+  {
+   "id": "d022",
+   "channel": "frontend",
+   "question": "ESLint react-hooks/rules-of-hooks: React Hook \"useFlag\" is called conditionally. React Hooks must be called in the exact same order in every component render. There's an `if (!user) return null` above it.",
+   "answer": "The early return makes everything below it conditional. Move `const enabled = useFlag(...)` above the `if (!user) return null`: hooks first, returns after."
+  },
+  {
+   "id": "d023",
+   "channel": "frontend",
+   "question": "Should @fernway/ui ship ESM-only for 3.0? The admin app's Jest setup still needs CJS. Collecting opinions before the release.",
+   "answer": null
+  },
+  {
+   "id": "d024",
+   "channel": "frontend",
+   "question": "Stories for NavLinkList throw `TypeError: Cannot read properties of null (reading 'useContext')` from react-router's <Link>. The same component works in apps/web.",
+   "answer": "In Storybook there's no router above the component, and Link reads router context. Added a MemoryRouter decorator in .storybook/preview.tsx (`initialEntries` from a story parameter) so every story renders inside a router."
+  },
+  {
+   "id": "d025",
+   "channel": "frontend",
+   "question": "nginx serving apps/web returns 404 when you refresh any route other than /, e.g. /orders/123. Navigating within the app works.",
+   "answer": "The SPA needs a fallback to index.html. Added `try_files $uri $uri/ /index.html;` to the `location /` block in docker/nginx.conf."
+  },
+  {
+   "id": "d026",
+   "channel": "frontend",
+   "question": "CloudFront is caching /config.json for 24h, so env changes to the web app don't show up after a redeploy. No-cache on that path, or a versioned filename?",
+   "answer": null
+  },
+  {
+   "id": "d027",
+   "channel": "frontend",
+   "question": "Our public env vars are named PUBLIC_* and import.meta.env.PUBLIC_MAPS_KEY comes back undefined in apps/web.",
+   "answer": "Vite only exposes VITE_* by default. Set `envPrefix: ['VITE_', 'PUBLIC_']` in vite.config.ts. Don't use an empty prefix; that would expose everything in .env to the browser."
+  },
+  {
+   "id": "d028",
+   "channel": "build",
+   "question": "`pnpm -r build` in CI dies in apps/admin's tsc step: FATAL ERROR: Ineffective mark-compacts near heap limit Allocation failed - JavaScript heap out of memory. ubuntu-latest runner.",
+   "answer": "tsc on admin needs more than Node's default heap. Set `NODE_OPTIONS=--max-old-space-size=6144` on the build step. Splitting admin into project references would fix it properly, but this unblocks CI today."
+  },
+  {
+   "id": "d029",
+   "channel": "backend",
+   "question": "orders-api memory climbs steadily for ~2 days until the pod gets restarted. No large requests involved. Heap snapshots show thousands of retained Timeout objects.",
+   "answer": "Leak in our retry helper: it created a setTimeout per attempt and kept the handles in a Map that was never cleared on success. Deleting the entry in a finally block fixed it; heap has been flat for three days."
+  },
+  {
+   "id": "d030",
+   "channel": "backend",
+   "question": "Is there a sanctioned way to grab a heap snapshot from a running pod? `kill -USR2 1` doesn't seem to do anything on our node:22-slim images.",
+   "answer": null
+  },
+  {
+   "id": "d031",
+   "channel": "backend",
+   "question": "Sporadic ALB 502s to catalog-api, not tied to deploys, roughly 1 in 20k requests. ALB access logs show elb_status_code 502 with target_status_code -.",
+   "answer": "Node's default keepAliveTimeout is 5s, shorter than the ALB's 60s idle timeout, so Node closed sockets the ALB was about to reuse. Set `server.keepAliveTimeout = 65_000` and `server.headersTimeout = 66_000`. The 502s stopped."
+  },
+  {
+   "id": "d032",
+   "channel": "backend",
+   "question": "Do we want a shared shutdown helper in @fernway/server-kit? orders-api, billing-svc and catalog-api each handle SIGTERM differently right now.",
+   "answer": null
+  },
+  {
+   "id": "d033",
+   "channel": "backend",
+   "question": "notify-worker always uses the full 30s grace period and gets SIGKILLed, so its Kafka group rebalances slowly after every deploy.",
+   "answer": "Our handler only listened for SIGINT, which is why it worked locally with Ctrl-C. Added SIGTERM, which is what the kubelet sends; it now awaits consumer.disconnect() and exits in about 2s."
+  },
+  {
+   "id": "d034",
+   "channel": "ci",
+   "question": "CI integration tests: `Error: connect ECONNREFUSED 127.0.0.1:6379` on the first test, then everything passes on retry. Redis runs as a service container in the workflow.",
+   "answer": "Tests start before Redis accepts connections. Gave the service a health check: `options: --health-cmd \"redis-cli ping\" --health-interval 2s --health-retries 15`. The job now waits for healthy before any step runs."
+  },
+  {
+   "id": "d035",
+   "channel": "backend",
+   "question": "`Error: getaddrinfo ENOTFOUND postgres` running `pnpm dev` for orders-api on my laptop after pulling main.",
+   "answer": "Someone committed a .env whose DATABASE_URL uses the compose service name, and that host only resolves inside the compose network. Use localhost in your local .env (it's gitignored again now)."
+  },
+  {
+   "id": "d036",
+   "channel": "backend",
+   "question": "Anyone else's Docker Desktop on macOS ignoring file changes in bind mounts since 4.36? compose up works but tsx watch never restarts orders-api.",
+   "answer": null
+  },
+  {
+   "id": "d037",
+   "channel": "backend",
+   "question": "After adding zod response schemas to catalog-api, GET /products returns 500 `Response doesn't match the schema` for products with no description.",
+   "answer": "The serializer validates responses too. The DB returns null and the schema said `description: z.string().optional()`, which rejects null. Changed it to `.nullable()`; use `.nullish()` if both can happen."
+  },
+  {
+   "id": "d038",
+   "channel": "backend",
+   "question": "Should @fernway/contracts export zod schemas or plain TS types plus JSON Schema? Worried about the web bundle, zod adds roughly 13 kB gzip.",
+   "answer": null
+  },
+  {
+   "id": "d039",
+   "channel": "backend",
+   "question": "fastify answers 415 `Unsupported Media Type: text/plain` when one partner posts JSON without a content-type header.",
+   "answer": "fastify only parses content types it has a parser for. Registered `addContentTypeParser('text/plain', { parseAs: 'string' }, (req, body, done) => done(null, JSON.parse(body)))` scoped to the partner routes, and asked them to send application/json."
+  },
+  {
+   "id": "d040",
+   "channel": "backend",
+   "question": "Our own dashboard gets 429s from the public API since the rate limiter shipped. It makes ~30 calls on page load.",
+   "answer": "Requests without an API key were limited per IP, and all browser traffic reaches the API through the BFF's few NAT egress IPs. Requests carrying a valid first-party session JWT now skip the per-IP bucket; partner keys are still limited."
+  },
+  {
+   "id": "d041",
+   "channel": "backend",
+   "question": "rate-limiter-flexible throws `ReplyError: WRONGTYPE Operation against a key holding the wrong kind of value` right after the limiter upgrade deployed.",
+   "answer": "The old limiter stored plain string counters under the same `rl:` prefix and the new version uses a different structure. Changed keyPrefix to 'rl2' so the old keys are ignored and expire on their own."
+  },
+  {
+   "id": "d042",
+   "channel": "backend",
+   "question": "Do we have a standard for rate limit response headers? Some services send X-RateLimit-Remaining, others RateLimit-Remaining from the IETF draft.",
+   "answer": null
+  },
+  {
+   "id": "d043",
+   "channel": "data",
+   "question": "reports job can't connect: `psycopg2.OperationalError: connection to server at \"orders-db.cluster-ro.internal\" (10.40.3.12), port 5432 failed: FATAL: no pg_hba.conf entry for host \"10.40.9.8\", user \"reports\", database \"orders\", no encryption`.",
+   "answer": "RDS requires SSL (rds.force_ssl=1) and the job connected without it. Add `sslmode=require` to the DSN, or `sslmode=verify-full` with the RDS CA bundle at /etc/ssl/rds-global-bundle.pem."
+  },
+  {
+   "id": "d044",
+   "channel": "data",
+   "question": "Every Python job creates its own SQLAlchemy engine with different pool settings. Worth adding a shared `fernway_db.get_engine()` with sane defaults?",
+   "answer": null
+  },
+  {
+   "id": "d045",
+   "channel": "data",
+   "question": "Export job after parallelizing to 20 threads: `QueuePool limit of size 5 overflow 10 reached, connection timed out, timeout 30.00`.",
+   "answer": "The pool tops out at 15 connections and 20 threads each want one. Either set `pool_size=20, max_overflow=0` or cap the ThreadPoolExecutor at 10. We capped the workers; the DB didn't need 20 parallel queries anyway."
+  },
+  {
+   "id": "d046",
+   "channel": "data",
+   "question": "daily_revenue is off by a day for APAC accounts. The job uses date.today() in a container running in UTC.",
+   "answer": "The day boundary has to be in the account's reporting timezone, not the container's. We compute [day 00:00, day+1 00:00) in ZoneInfo(account.tz), convert to UTC for the query, and backfilled the last 90 days."
+  },
+  {
+   "id": "d047",
+   "channel": "data",
+   "question": "Backfill script: `psycopg2.errors.UniqueViolation: duplicate key value violates unique constraint \"daily_revenue_day_account_id_key\"`. It processes date ranges in parallel workers.",
+   "answer": "Off-by-one in the chunking: ranges had inclusive ends, so neighbouring workers both got the boundary day. Made the ranges half-open. The unique index caught it, which is what it's there for."
+  },
+  {
+   "id": "d048",
+   "channel": "data",
+   "question": "Heads up: nightly jobs move from cron on the old EC2 box to Kubernetes CronJobs next week. If your job writes to local disk between steps, tell me before Tuesday.",
+   "answer": null
+  },
+  {
+   "id": "d049",
+   "channel": "data",
+   "question": "`uv sync` fails building the jobs image: Failed to build `psycopg2==2.9.10` ... Error: pg_config executable not found.",
+   "answer": "psycopg2 builds from source and the slim image has no libpq headers. Switch to `psycopg[binary]` (psycopg 3), or psycopg2-binary if you can't migrate yet. No apt packages needed either way."
+  },
+  {
+   "id": "d050",
+   "channel": "data",
+   "question": "uv or poetry for the new ml-features repo? jobs/ is already on uv; the ML folks want poetry for its plugins. Opinions?",
+   "answer": null
+  },
+  {
+   "id": "d051",
+   "channel": "data",
+   "question": "Only in the cron container: `ImportError: libgomp.so.1: cannot open shared object file: No such file or directory` when importing lightgbm. Fine on my Mac.",
+   "answer": "The lightgbm wheel needs the OpenMP runtime, which python:3.12-slim lacks. Added `apt-get install -y --no-install-recommends libgomp1` to the jobs Dockerfile."
+  },
+  {
+   "id": "d052",
+   "channel": "kafka",
+   "question": "Python consumer logs `KafkaError{code=_TRANSPORT,val=-195,str=\"FindCoordinator response error: Local: Broker transport failure\"}` on startup against MSK.",
+   "answer": "It was pointed at the plaintext port 9092, but our MSK cluster only has TLS listeners on 9094. Use the TLS bootstrap brokers and set `security.protocol=SSL`."
+  },
+  {
+   "id": "d053",
+   "channel": "kafka",
+   "question": "Is anyone running confluent-kafka's AIOConsumer in prod? Thinking about moving events-enricher to asyncio so the geo lookups run concurrently.",
+   "answer": null
+  },
+  {
+   "id": "d054",
+   "channel": "kafka",
+   "question": "Lag on clickstream keeps growing even though all 3 enricher pods sit at low CPU. Topic has 3 partitions.",
+   "answer": "We were at max parallelism: one consumer per partition, each processing serially while it waits on the network. Increased the topic to 12 partitions and scaled to 12 pods. Note that adding partitions changes the key-to-partition mapping for keyed topics."
+  },
+  {
+   "id": "d055",
+   "channel": "db",
+   "question": "VALIDATE CONSTRAINT on order_items fails: `ERROR: insert or update on table \"order_items\" violates foreign key constraint \"order_items_order_id_fk\"` with DETAIL: Key (order_id)=(88213) is not present in table \"orders\".",
+   "answer": "Existing orphans: 312 order_items whose orders were hard-deleted back in 2023. Exported them to S3, deleted them, and the validate migration passed."
+  },
+  {
+   "id": "d056",
+   "channel": "db",
+   "question": "Can we raise the migration lock_timeout from 5s to 30s? Three migrations this month needed a retry during peak hours.",
+   "answer": null
+  },
+  {
+   "id": "d057",
+   "channel": "db",
+   "question": "Adding `public_id uuid NOT NULL DEFAULT gen_random_uuid()` to payments took 40 minutes on staging and blocked writes the whole time. Postgres 15.",
+   "answer": "Volatile defaults force a full table rewrite under ACCESS EXCLUSIVE. Add the column nullable with no default, set the default for new rows, backfill in batches of 10k by id, then add a CHECK (public_id IS NOT NULL) NOT VALID, validate it, and SET NOT NULL, which skips the scan."
+  },
+  {
+   "id": "d058",
+   "channel": "db",
+   "question": "A CREATE INDEX CONCURRENTLY on events got cancelled halfway when the deploy job timed out. Now migrations say the index already exists, but the planner never uses it.",
+   "answer": "A failed concurrent build leaves an INVALID index (`select indexrelid::regclass from pg_index where not indisvalid`). Drop it with `DROP INDEX CONCURRENTLY events_user_id_created_at_idx;` and rerun the migration from a job without a timeout."
+  },
+  {
+   "id": "d059",
+   "channel": "db",
+   "question": "Postgres doesn't use the new (user_id, created_at) index for `WHERE created_at > now() - interval '7 days' ORDER BY created_at` with no user filter. Expected? Thinking of adding a separate created_at index.",
+   "answer": null
+  },
+  {
+   "id": "d060",
+   "channel": "db",
+   "question": "orders_status_idx is 14 GB for a 2 GB table after years of updates. Any way to rebuild it without blocking writes?",
+   "answer": "`REINDEX INDEX CONCURRENTLY orders_status_idx;` on PG 12+. It came back at 1.1 GB. It needs disk for both copies while it runs, so check free storage first."
+  },
+  {
+   "id": "d061",
+   "channel": "backend",
+   "question": "orders-api requests hang exactly 10s then fail with `Error: timeout exceeded when trying to connect` from pg-pool, but the database has plenty of free connections.",
+   "answer": "The pool inside the pod was exhausted, not the server: one code path took a client with pool.connect() and never released it on its error branch. Wrapped it in try/finally with client.release(). Also lowered connectionTimeoutMillis so it fails faster next time."
+  },
+  {
+   "id": "d062",
+   "channel": "db",
+   "question": "Since billing-svc went through PgBouncer in transaction mode we see intermittent `prepared statement \"q_orders_by_status\" does not exist`. Is anyone running named queries through it successfully?",
+   "answer": null
+  },
+  {
+   "id": "d063",
+   "channel": "db",
+   "question": "Half the orders-api pods get `FATAL: password authentication failed for user \"orders_app\"` right after the Secrets Manager rotation ran.",
+   "answer": "Pods that started before the rotation still had the old password in env, and the rotation Lambda changes it immediately. The pool now takes `password` as an async function that reads the secret, so every new connection picks up the current value."
+  },
+  {
+   "id": "d064",
+   "channel": "db",
+   "question": "`ERROR: pg_stat_statements must be loaded via \"shared_preload_libraries\"` on the Postgres in our local docker compose setup.",
+   "answer": "The postgres:16 image doesn't preload it. Add `command: postgres -c shared_preload_libraries=pg_stat_statements` to the postgres service, recreate the container, then CREATE EXTENSION."
+  },
+  {
+   "id": "d065",
+   "channel": "db",
+   "question": "Performance Insights on orders-db shows a spike of LWLock:BufferMapping waits around 02:00 UTC every night. Anyone know what runs then besides the backup window?",
+   "answer": null
+  },
+  {
+   "id": "d066",
+   "channel": "db",
+   "question": "How do I see the plan for the slow /orders/search query as it runs in prod, without reproducing it locally?",
+   "answer": "auto_explain is on for orders-db with auto_explain.log_min_duration = 2000, so any statement over 2s logs its plan to CloudWatch (log group /aws/rds/instance/orders-db/postgresql). Search for the query text there. Only turn on log_analyze if you can afford the overhead."
+  },
+  {
+   "id": "d067",
+   "channel": "backend",
+   "question": "ioredis throws `ReplyError: MOVED 12182 10.30.4.21:6379` since the ElastiCache cluster was switched to cluster mode enabled.",
+   "answer": "A plain `new Redis(url)` doesn't follow slot redirects. Use `new Redis.Cluster([{ host, port }], { dnsLookup: (address, callback) => callback(null, address), redisOptions: { tls: {} } })`; the dnsLookup override is needed for ElastiCache TLS endpoints."
+  },
+  {
+   "id": "d068",
+   "channel": "backend",
+   "question": "Evictions on the shared cache cluster went from ~0 to 40k/min after Tuesday's deploys. Which service started caching product images as base64?",
+   "answer": null
+  },
+  {
+   "id": "d069",
+   "channel": "backend",
+   "question": "Writes fail for a few seconds during the ElastiCache maintenance window with `ReplyError: READONLY You can't write against a read only replica.`",
+   "answer": "On failover the old primary became a replica and ioredis kept writing to it. Set `reconnectOnError: (err) => err.message.includes('READONLY') ? 2 : false` so it reconnects and resends, and connect through the primary endpoint name, not a node address."
+  },
+  {
+   "id": "d070",
+   "channel": "backend",
+   "question": "withLock() sometimes lets two notify-worker replicas run the reindex job at the same time. The job takes ~25 min and the lock TTL is 10 min.",
+   "answer": "The lock expired halfway through, so the second replica acquired it. Either set ttlMs above the worst-case runtime or pass `{ extendEveryMs: 60_000 }` so withLock keeps renewing while the callback runs. We went with renewal."
+  },
+  {
+   "id": "d071",
+   "channel": "backend",
+   "question": "Should scheduled jobs move out of notify-worker into k8s CronJobs so we stop needing Redis locks for them? Curious what people think.",
+   "answer": null
+  },
+  {
+   "id": "d072",
+   "channel": "backend",
+   "question": "Redis keyspace notifications for expired keys never reach notify-worker. We use them for reminder timers.",
+   "answer": "ElastiCache ships with notify-keyspace-events empty. Set it to `Ex` in the parameter group. Expired events also fire when Redis actually removes the key, which can lag the TTL, so we moved reminders to a sorted set polled every 10s."
+  },
+  {
+   "id": "d073",
+   "channel": "kafka",
+   "question": "Publishing to orders.refunded.v1 in staging fails with `KafkaJSProtocolError: This server does not host this topic-partition`.",
+   "answer": "The topic doesn't exist and auto.create.topics.enable is off on MSK. Topics are created through Terraform in infra/kafka/topics.tf; added it there with 6 partitions and applied."
+  },
+  {
+   "id": "d074",
+   "channel": "kafka",
+   "question": "Is there an agreed max event size? I'd like @fernway/events to reject anything over 512 kB at publish time so oversized events show up in tests instead of prod.",
+   "answer": null
+  },
+  {
+   "id": "d075",
+   "channel": "kafka",
+   "question": "`KafkaJSConnectionError: Connection timeout` when producing from a new service in the staging-payments namespace. Other services reach the same brokers fine.",
+   "answer": "That namespace has a default-deny NetworkPolicy. Added an egress rule allowing TCP 9094 to the MSK subnets and the producer connected."
+  },
+  {
+   "id": "d076",
+   "channel": "kafka",
+   "question": "`kafka-consumer-groups.sh --reset-offsets` fails: Error: Assignments can only be reset if the group 'billing-svc' is inactive, but the current state is Stable.",
+   "answer": "Something is still connected to the group. Scaling the deployment to 0 isn't always enough: `--describe --members` lists client ids and hosts. Mine was a forgotten local consumer running through a port-forward."
+  },
+  {
+   "id": "d077",
+   "channel": "kafka",
+   "question": "What's the retention on payments.settled? I need events from three weeks ago for a reconciliation and not sure they're still on the topic.",
+   "answer": null
+  },
+  {
+   "id": "d078",
+   "channel": "kafka",
+   "question": "billing-svc reprocessed a full week of payments after the migration freeze, and nobody reset any offsets.",
+   "answer": "The group was scaled to 0 for 9 days during the account migration, longer than the broker's offsets.retention.minutes (7 days), so its committed offsets were deleted and the consumer fell back to `fromBeginning: true`. Set fromBeginning to false; the replay itself was harmless since the handler is idempotent."
+  },
+  {
+   "id": "d079",
+   "channel": "kafka",
+   "question": "Producer can't register the schema: `Schema being registered is incompatible with an earlier schema for subject \"orders.created.v2-value\"` after I renamed `total` to `totalCents`.",
+   "answer": "A rename is a removal plus a new field, and the new required `totalCents` is what BACKWARD rejects, since old records don't have it. Keep `total`, add `totalCents` as `[\"null\", \"long\"]` with default null, dual-write, move consumers over, then drop `total` later."
+  },
+  {
+   "id": "d080",
+   "channel": "kafka",
+   "question": "Do we have generated TypeScript types for the Avro schemas anywhere, or is everyone hand-writing interfaces for orders.created.v2?",
+   "answer": null
+  },
+  {
+   "id": "d081",
+   "channel": "kafka",
+   "question": "Python consumer decoding orders.created.v2 fails on some messages: `SerializationError: Unknown magic byte. This message was not produced with a Confluent Schema Registry serializer`.",
+   "answer": "Those came from the replay script, which wrote raw JSON. Messages from orders-api start with the 0x00 magic byte plus a 4-byte schema id. Fixed the script to use the registry serializer and skipped the 212 bad offsets."
+  },
+  {
+   "id": "d082",
+   "channel": "infra",
+   "question": "terraform init in infra/envs/prod: `Error: Backend configuration changed. A change in the backend configuration has been detected, which may require migrating existing state.`",
+   "answer": "The PR changed the S3 backend `key`. If you really meant to move state, run `terraform init -migrate-state`; if not, revert the key. Ours was a typo, so we reverted."
+  },
+  {
+   "id": "d083",
+   "channel": "infra",
+   "question": "Terraform 1.10 can lock state in S3 itself with `use_lockfile = true`. Should we drop the DynamoDB lock table? Would trial it on infra/envs/dev first.",
+   "answer": null
+  },
+  {
+   "id": "d084",
+   "channel": "infra",
+   "question": "terraform plan from my laptop with the eng-readonly SSO profile: `Error refreshing state: AccessDenied: Access Denied` on the state bucket.",
+   "answer": "The read-only role can't use the state bucket's KMS key or write the lock item. For local plans use the `eng-terraform-plan` profile: it has s3:GetObject on the state bucket, kms:Decrypt on the state key and dynamodb:PutItem/DeleteItem on the lock table."
+  },
+  {
+   "id": "d085",
+   "channel": "infra",
+   "question": "Since billing-svc moved to Pod Identity, S3 calls fail with `CredentialsProviderError: Could not load credentials from any providers`.",
+   "answer": "billing-svc pinned @aws-sdk/client-s3 at 3.300, older than Pod Identity support in the container credentials provider. Upgraded all @aws-sdk packages to a current 3.x and it picked up the credentials."
+  },
+  {
+   "id": "d086",
+   "channel": "infra",
+   "question": "PutObject from exports-svc gets AccessDenied only for the prod bucket, even though the role policy allows s3:PutObject on it.",
+   "answer": "The prod bucket uses SSE-KMS with a customer-managed key and the role had no access to it. Added kms:GenerateDataKey and kms:Decrypt on that key's ARN to the role policy."
+  },
+  {
+   "id": "d087",
+   "channel": "infra",
+   "question": "Rotating the remaining IAM user keys for the vendor SFTP sync next Wednesday. If anything of yours still uses the svc-legacy-sync credentials, ping me.",
+   "answer": null
+  },
+  {
+   "id": "d088",
+   "channel": "infra",
+   "question": "`Error: creating S3 Bucket (fernway-exports-prod): BucketAlreadyExists` when applying in the new data account.",
+   "answer": "Bucket names are global across all of AWS, and someone outside our org owns that one. The s3 module now appends the account id: `${var.name}-${var.env}-${data.aws_caller_identity.current.account_id}`."
+  },
+  {
+   "id": "d089",
+   "channel": "infra",
+   "question": "Do we want S3 Block Public Access enforced at the account level for the data accounts? The only exception I know of is marketing's public assets bucket.",
+   "answer": null
+  },
+  {
+   "id": "d090",
+   "channel": "infra",
+   "question": "CloudFront returns 403 AccessDenied for every object in the assets bucket after we removed the bucket ACL and public-read.",
+   "answer": "The distribution still used a legacy origin access identity and the bucket policy only had the old public read. Switched to Origin Access Control (aws_cloudfront_origin_access_control) and a bucket policy allowing s3:GetObject for cloudfront.amazonaws.com with AWS:SourceArn set to the distribution."
+  },
+  {
+   "id": "d091",
+   "channel": "ci",
+   "question": "configure-aws-credentials in the new lint-infra workflow: `Error: Credentials could not be loaded, please check your action inputs: Could not load credentials from any providers`.",
+   "answer": "The workflow never granted `id-token: write`, so no OIDC token existed and the action fell back to looking for static keys. Added `permissions: { id-token: write, contents: read }` at the job level."
+  },
+  {
+   "id": "d092",
+   "channel": "ci",
+   "question": "Could we fold the 14 per-repo gha-*-deploy IAM roles into one role with a sub condition per repo? Trust policies have a size limit, so maybe not.",
+   "answer": null
+  },
+  {
+   "id": "d093",
+   "channel": "ci",
+   "question": "Release workflow (on push of tags v*) fails at configure-aws-credentials with `Not authorized to perform sts:AssumeRoleWithWebIdentity`. Same role works for pushes to main.",
+   "answer": "Tag runs get sub `repo:fernway/notify-worker:ref:refs/tags/v1.14.0`, and the trust policy only allowed refs/heads/main. Added `repo:fernway/notify-worker:ref:refs/tags/v*` to the StringLike list."
+  },
+  {
+   "id": "d094",
+   "channel": "ci",
+   "question": "actions/setup-node with `cache: pnpm` fails: `Error: Unable to locate executable file: pnpm. Please verify either the file path exists or the file can be found within a directory specified by the PATH environment variable.`",
+   "answer": "setup-node runs before pnpm is installed in that workflow, and it needs pnpm to find the store path. Move pnpm/action-setup above setup-node."
+  },
+  {
+   "id": "d095",
+   "channel": "ci",
+   "question": "Our Actions cache is at the 10 GB repo limit and entries keep getting evicted. Is someone storing Playwright browsers or Docker layers in there?",
+   "answer": null
+  },
+  {
+   "id": "d096",
+   "channel": "ci",
+   "question": "docker/build-push-action rebuilds every layer in CI, including the dependency install, even when the lockfile hasn't changed.",
+   "answer": "No cache backend was configured and every runner starts empty. Added `cache-from: type=gha` and `cache-to: type=gha,mode=max`, and moved `COPY pnpm-lock.yaml ./` plus `RUN pnpm fetch` above `COPY . .` so source edits don't invalidate the install layer."
+  },
+  {
+   "id": "d097",
+   "channel": "ci",
+   "question": "github-script step gets `HttpError: Not Found` when reading a file from fernway/shared-config, another private repo in the org.",
+   "answer": "GITHUB_TOKEN only covers the repo the workflow runs in, whatever permissions you grant. Mint a token for the fernway-ci GitHub App with actions/create-github-app-token (`repositories: shared-config`) and pass that to github-script."
+  },
+  {
+   "id": "d098",
+   "channel": "ci",
+   "question": "Dependabot PRs fail the coverage comment step because secrets aren't available to them. Move the comment into a workflow_run workflow, or just skip it for dependabot[bot]?",
+   "answer": null
+  },
+  {
+   "id": "d099",
+   "channel": "ci",
+   "question": "The step that pushes the generated changelog commit back to the branch fails: `remote: Permission to fernway/web.git denied to github-actions[bot].`",
+   "answer": "The job had no `contents: write`, and the release/* ruleset doesn't let the Actions bot push anyway. We push with the fernway-ci app token instead, which is on the ruleset's bypass list."
+  },
+  {
+   "id": "d100",
+   "channel": "ci",
+   "question": "A value set with `echo \"VERSION=1.9.0\" >> $GITHUB_ENV` in the build job is empty in the deploy job.",
+   "answer": "GITHUB_ENV only carries to later steps in the same job. Across jobs use outputs: write `version=1.9.0` to $GITHUB_OUTPUT, declare `outputs: version: ${{ steps.ver.outputs.version }}` on the build job, and read `needs.build.outputs.version`."
+  },
+  {
+   "id": "d101",
+   "channel": "ci",
+   "question": "Is there a size limit on $GITHUB_OUTPUT? Thinking about passing the full test-impact JSON (~3 MB) between jobs instead of uploading an artifact.",
+   "answer": null
+  },
+  {
+   "id": "d102",
+   "channel": "ci",
+   "question": "Build logs are full of `Warning: The set-output command is deprecated and will be disabled soon` from the version step.",
+   "answer": "Replace `echo \"::set-output name=version::$V\"` with `echo \"version=$V\" >> \"$GITHUB_OUTPUT\"`. The step id and the way later steps read it stay the same."
+  },
+  {
+   "id": "d103",
+   "channel": "ci",
+   "question": "Required check `test (20.x)` has been pending on every PR since we bumped the matrix to Node 22. The workflow runs and passes.",
+   "answer": "Required checks match the job name including the matrix value. The job is now `test (22.x)`, so `test (20.x)` never reports. Updated the required checks in the branch ruleset."
+  },
+  {
+   "id": "d104",
+   "channel": "ci",
+   "question": "Should docs changes go through CI at all? Proposal: move docs/ into its own repo so fernway/web's checks stay simple.",
+   "answer": null
+  },
+  {
+   "id": "d105",
+   "channel": "ci",
+   "question": "dorny/paths-filter sets `code: true` for PRs that only touch docs/. Filter is `code: ['**', '!docs/**']`.",
+   "answer": "By default a file counts if it matches any pattern, so `**` matches docs files by itself and the negation never wins. Set `predicate-quantifier: 'every'` on the step (paths-filter v3) so a file has to match all patterns."
+  },
+  {
+   "id": "d106",
+   "channel": "platform",
+   "question": "docker build fails with `failed to solve: failed to read dockerfile: open Dockerfile: no such file or directory` after the monorepo restructure.",
+   "answer": "The context is the repo root now but the Dockerfile lives in apps/catalog-api. Pass it explicitly: `docker build -f apps/catalog-api/Dockerfile .`, or set `file:` alongside `context: .` in build-push-action."
+  },
+  {
+   "id": "d107",
+   "channel": "platform",
+   "question": "`COPY --from=build /repo/apps/web/dist ./html` fails with `\"/repo/apps/web/dist\": not found`, but the build stage definitely runs vite build.",
+   "answer": "apps/web's vite.config.ts sets `build.outDir` to ../../dist/web, so the output lands at /repo/dist/web in the build stage. Fixed the COPY path. A temporary `RUN ls -R /repo/dist` in the build stage is the quickest way to see where things went."
+  },
+  {
+   "id": "d108",
+   "channel": "platform",
+   "question": "The per-app .dockerignore files have drifted. Any objection to one root .dockerignore now that every image builds with the repo root as context?",
+   "answer": null
+  },
+  {
+   "id": "d109",
+   "channel": "platform",
+   "question": "After moving orders-api to node:22-alpine it crashes on boot: `Error: Error loading shared library ld-linux-x86-64.so.2: No such file or directory (needed by /app/node_modules/@node-rs/argon2-linux-x64-gnu/argon2.linux-x64-gnu.node)`.",
+   "answer": "Alpine uses musl and only the glibc build of the native module was installed. We went back to node:22-slim rather than adding musl variants; the size difference was about 40 MB."
+  },
+  {
+   "id": "d110",
+   "channel": "platform",
+   "question": "Has anyone tried distroless (gcr.io/distroless/nodejs22-debian12) for our services? Wondering how people debug without a shell in the container.",
+   "answer": null
+  },
+  {
+   "id": "d111",
+   "channel": "platform",
+   "question": "billing-svc built with `pnpm deploy --prod` fails at runtime: `Error [ERR_MODULE_NOT_FOUND]: Cannot find package '@fernway/money' imported from /app/dist/invoice.js`.",
+   "answer": "@fernway/money was under devDependencies in billing-svc because it started out test-only, and `deploy --prod` drops dev deps. Moved it to dependencies."
+  },
+  {
+   "id": "d112",
+   "channel": "platform",
+   "question": "reports-job container won't start: `exec /app/scripts/run.sh: no such file or directory`, but the file is in the image. Entrypoint is scripts/run.sh.",
+   "answer": "run.sh was committed with CRLF line endings, so the shebang asks for an interpreter path ending in a carriage return that doesn't exist. Converted it with dos2unix and added `*.sh text eol=lf` to .gitattributes."
+  },
+  {
+   "id": "d113",
+   "channel": "platform",
+   "question": "Should we start publishing multi-arch images (amd64 + arm64)? The Graviton node group pilot is next month, and buildx with QEMU doubles our build time.",
+   "answer": null
+  },
+  {
+   "id": "d114",
+   "channel": "platform",
+   "question": "Pods stuck in CreateContainerError: `exec: \"node\": executable file not found in $PATH` after switching the runtime stage to distroless.",
+   "answer": "Distroless node images keep node at /nodejs/bin/node and their ENTRYPOINT already runs it. Our CMD was `[\"node\", \"dist/server.js\"]`; changed it to `[\"dist/server.js\"]`."
+  },
+  {
+   "id": "d115",
+   "channel": "platform",
+   "question": "catalog-api pods end with `Exit Code: 137` and `Reason: Error`, not OOMKilled, on every deploy.",
+   "answer": "137 is SIGKILL, here from the kubelet after terminationGracePeriodSeconds ran out, not from memory. The SIGTERM handler was waiting forever on an idle Redis subscriber to close. Added a 20s shutdown deadline."
+  },
+  {
+   "id": "d116",
+   "channel": "platform",
+   "question": "Platform wants memory request equal to limit for every service from December. Anyone with a reason their service can't do that?",
+   "answer": null
+  },
+  {
+   "id": "d117",
+   "channel": "data",
+   "question": "reports-job gets OOMKilled at its 2Gi limit while loading the yearly parquet file with pandas.",
+   "answer": "pd.read_parquet loaded all 60 columns. Passing `columns=[...]` for the 9 we use, and reading row groups with pyarrow's iter_batches, keeps it under 700Mi."
+  },
+  {
+   "id": "d118",
+   "channel": "platform",
+   "question": "After adding zone topologySpreadConstraints, new checkout-api pods sit Pending: `0/9 nodes are available: 3 node(s) didn't match pod topology spread constraints`.",
+   "answer": "The Karpenter NodePool for that workload only allowed us-east-1a and 1b, so with DoNotSchedule the third pod had nowhere to go. Added 1c to the NodePool's zone requirement."
+  },
+  {
+   "id": "d119",
+   "channel": "platform",
+   "question": "Node upgrades on the platform cluster are stuck because some PodDisruptionBudgets have minAvailable equal to replicas (billing-svc is one). Owners, please check yours.",
+   "answer": null
+  },
+  {
+   "id": "d120",
+   "channel": "platform",
+   "question": "Both replicas of search-indexer keep landing on the same node and go down together whenever that node is drained.",
+   "answer": "Added podAntiAffinity, preferredDuringSchedulingIgnoredDuringExecution on kubernetes.io/hostname with weight 100. Preferred rather than required, since that node pool only has 4 nodes."
+  },
+  {
+   "id": "d121",
+   "channel": "platform",
+   "question": "orders-api readiness probe fails under load with `context deadline exceeded (Client.Timeout exceeded while awaiting headers)`, pods drop out of the Service, and the rest get even more load.",
+   "answer": "/healthz checked Postgres and Redis on every call with no timeout, so it slowed down along with the DB. Readiness is now a cheap in-process check; dependency checks moved to /healthz/deep, used only by alerting. timeoutSeconds is 2."
+  },
+  {
+   "id": "d122",
+   "channel": "platform",
+   "question": "Liveness probe kills notify-worker during startup because warming the template cache takes ~90s.",
+   "answer": "Added a startupProbe on the same endpoint with failureThreshold 30 and periodSeconds 5. Liveness only starts checking once the startup probe has passed."
+  },
+  {
+   "id": "d123",
+   "channel": "platform",
+   "question": "Do we have a convention for health endpoint paths? I see /healthz, /health, /ready and /_status across services, and the new dashboards need one.",
+   "answer": null
+  },
+  {
+   "id": "d124",
+   "channel": "platform",
+   "question": "Argo CD sync for billing-svc stuck on `waiting for completion of hook batch/Job/billing-migrate` for two hours.",
+   "answer": "The migrate Job was waiting on a lock held by a stuck migration from the previous attempt (`select * from pg_locks where not granted`). Killed the stale backend with pg_terminate_backend and added `activeDeadlineSeconds: 900` to the Job so a hung migration fails the sync instead."
+  },
+  {
+   "id": "d125",
+   "channel": "platform",
+   "question": "Argo CD 2.13 upgrade on the platform cluster this Thursday at 17:00 UTC. Syncs will be paused for about 15 minutes.",
+   "answer": null
+  },
+  {
+   "id": "d126",
+   "channel": "platform",
+   "question": "The PreSync migrate Job hits ImagePullBackOff on the first sync of a new tag, while the app pods pull the same image fine a minute later.",
+   "answer": "The release workflow committed the new tag to the gitops repo in parallel with `docker push`, so the hook sometimes started before the image existed. Made the gitops commit step depend on the push job."
+  },
+  {
+   "id": "d127",
+   "channel": "testing",
+   "question": "orders-api Jest: `SyntaxError: Cannot use import statement outside a module` for our own src files after setting \"type\": \"module\" in package.json.",
+   "answer": "ts-jest was still emitting CommonJS. Switched to `preset: 'ts-jest/presets/default-esm'` with `extensionsToTreatAsEsm: ['.ts']` and run jest with `NODE_OPTIONS=--experimental-vm-modules`. Moving that package to Vitest would also have solved it."
+  },
+  {
+   "id": "d128",
+   "channel": "testing",
+   "question": "Is anyone moving apps/admin from Jest to Vitest? apps/web already moved and the two test configs keep drifting apart.",
+   "answer": null
+  },
+  {
+   "id": "d129",
+   "channel": "testing",
+   "question": "Jest in apps/admin: `Cannot find module '@fernway/ui/button' from 'src/pages/Settings.tsx'`. Works in the Vite build.",
+   "answer": "Our moduleNameMapper only had `'^@fernway/ui$'`, which maps the bare import. Added `'^@fernway/ui/(.*)$': '<rootDir>/../../packages/ui/src/$1'` for subpath imports."
+  },
+  {
+   "id": "d130",
+   "channel": "testing",
+   "question": "`CREATE DATABASE orders_test_3 TEMPLATE orders_test_template` fails: ERROR: source database \"orders_test_template\" is being accessed by other users.",
+   "answer": "globalSetup left its migration connection open. Call `await client.end()` after migrating, before any worker clones the template; Postgres won't copy a database that has active connections."
+  },
+  {
+   "id": "d131",
+   "channel": "testing",
+   "question": "Integration tests take 6 min in CI, much of it Postgres startup in the service container. Has anyone tried testcontainers with reuse, or a tmpfs data dir?",
+   "answer": null
+  },
+  {
+   "id": "d132",
+   "channel": "testing",
+   "question": "Vitest `Error: Hook timed out in 10000ms` in beforeAll for the orders-api integration suite, only on CI.",
+   "answer": "That beforeAll waits for migrations, which take ~14s on the CI runner. Raised `hookTimeout: 30000` for the integration project in vitest.config.ts; unit tests keep the default."
+  },
+  {
+   "id": "d133",
+   "channel": "testing",
+   "question": "Every pytest run in ledger-jobs prints `PytestDeprecationWarning: The configuration option \"asyncio_default_fixture_loop_scope\" is unset.` Do we need to do anything?",
+   "answer": "It's harmless today, but set it explicitly in pyproject.toml. `asyncio_default_fixture_loop_scope = \"function\"` keeps the current behavior and silences the warning."
+  },
+  {
+   "id": "d134",
+   "channel": "testing",
+   "question": "Should ledger-jobs tests use real Postgres via docker compose instead of the in-memory sqlite fakes? Two bugs last month only reproduced against Postgres.",
+   "answer": null
+  },
+  {
+   "id": "d135",
+   "channel": "testing",
+   "question": "`RuntimeError: Event loop is closed` printed after the pytest run finishes, traceback points into httpx's AsyncClient.",
+   "answer": "The fixture never closed the client. Use `async with httpx.AsyncClient() as client: yield client` inside the fixture so it's closed before the loop shuts down."
+  },
+  {
+   "id": "d136",
+   "channel": "testing",
+   "question": "msw handler for GET /api/orders never matches in Vitest; requests go straight through and fail with ECONNREFUSED 127.0.0.1:4000.",
+   "answer": "Our API client builds absolute URLs from VITE_API_URL (http://localhost:4000 in .env.test), while msw resolves relative handler paths against location.origin, which is http://localhost:3000 under jsdom. Handlers now use the same API_URL constant: `http.get(API_URL + '/api/orders', ...)`."
+  },
+  {
+   "id": "d137",
+   "channel": "testing",
+   "question": "Heads up: upgrading msw from 1.x to 2.x in apps/web. `rest.get` becomes `http.get` and `res(ctx.json(...))` becomes `HttpResponse.json(...)`. I'll migrate the shared handlers; ping me if you have local ones.",
+   "answer": null
+  },
+  {
+   "id": "d138",
+   "channel": "testing",
+   "question": "Tests that override an msw handler pass alone but break the next test in the same file, which still gets the overridden response.",
+   "answer": "server.use() overrides stick until reset. Our setup file only had listen and close. Added `afterEach(() => server.resetHandlers())`."
+  },
+  {
+   "id": "d139",
+   "channel": "build",
+   "question": "Flat config error after adding eslint-plugin-react to apps/web's eslint.config.js: `TypeError: Key \"plugins\": Cannot redefine plugin \"react\".`",
+   "answer": "@fernway/eslint-config's react preset already registers the react plugin, and flat config refuses two different instances under one name. Remove the plugin from the local config and only add the rules you need."
+  },
+  {
+   "id": "d140",
+   "channel": "build",
+   "question": "ESLint: `Parsing error: ESLint was configured to run on <tsconfigRootDir>/vite.config.ts using parserOptions.project, however that TSConfig does not include this file.`",
+   "answer": "vite.config.ts isn't in tsconfig.json's include. Either add tsconfig.node.json to parserOptions.project, or switch to `projectService: true` (typescript-eslint v8), which picks the right tsconfig for each file."
+  },
+  {
+   "id": "d141",
+   "channel": "build",
+   "question": "Proposal: make @typescript-eslint/no-floating-promises an error repo-wide. About 140 violations today, mostly in tests. I'll do the fixes if nobody objects.",
+   "answer": null
+  },
+  {
+   "id": "d142",
+   "channel": "build",
+   "question": "no-restricted-imports with `paths: ['lodash']` catches `import _ from 'lodash'` but not `import get from 'lodash/get'`.",
+   "answer": "`paths` matches exact specifiers only. Add `patterns: ['lodash/*']` next to it, or move everyone to lodash-es imports and ban 'lodash' outright."
+  },
+  {
+   "id": "d143",
+   "channel": "build",
+   "question": "Worth adding eslint-plugin-boundaries so apps/* can't import from other apps? Saw a PR where admin imported straight from web's src/.",
+   "answer": null
+  },
+  {
+   "id": "d144",
+   "channel": "build",
+   "question": "`import/no-cycle` takes about 4 minutes on apps/web and times out the lint job.",
+   "answer": "Set `'import/no-cycle': ['error', { maxDepth: 3, ignoreExternal: true }]` and moved the rule to a nightly lint run instead of PR checks."
+  },
+  {
+   "id": "d145",
+   "channel": "observability",
+   "question": "Spans from orders-api show up in Tempo as `service.name: unknown_service:node`.",
+   "answer": "OTEL_SERVICE_NAME got lost from the Helm values in the chart refactor. Set `OTEL_SERVICE_NAME=orders-api` again, or pass the service name as a resource attribute when constructing the NodeSDK."
+  },
+  {
+   "id": "d146",
+   "channel": "observability",
+   "question": "billing-svc logs `OTLPExporterError: Request Timeout` every few seconds and spans get dropped.",
+   "answer": "It was exporting to the default localhost:4318, but the collector runs as a DaemonSet, not a sidecar. Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://$(HOST_IP):4318`, with HOST_IP from the downward API (status.hostIP)."
+  },
+  {
+   "id": "d147",
+   "channel": "observability",
+   "question": "Tempo ingest doubled since pg instrumentation was turned on everywhere. Drop pg.connect spans, or sample non-critical services at 10%?",
+   "answer": null
+  },
+  {
+   "id": "d148",
+   "channel": "observability",
+   "question": "Every message in a billing-svc batch shows up under the same parent span in Tempo, even when the messages came from different checkouts.",
+   "answer": "We extracted the trace context once, from the first message in eachBatch, and reused it for the whole loop. Moved propagation.extract() inside the per-message loop so each message's span gets its own parent."
+  },
+  {
+   "id": "d149",
+   "channel": "observability",
+   "question": "Can we standardize on W3C traceparent and drop the B3 propagator? The ingress still forwards b3 headers from the mobile app.",
+   "answer": null
+  },
+  {
+   "id": "d150",
+   "channel": "observability",
+   "question": "trace_id values in our pino logs often aren't found in Tempo when you click through.",
+   "answer": "Head sampling is 10%, but the logger stamps the trace id from the active span even when the trace isn't sampled. We now also log trace_flags and only link sampled traces; tail sampling in the collector is the longer-term fix."
+  },
+  {
+   "id": "d151",
+   "channel": "frontend",
+   "question": "Flag search.semantic is enabled for org_4821 in the flags console, but useFlag still returns false in their browser.",
+   "answer": "The web client caches flag values in localStorage for 10 minutes (FlagProvider cacheTtlMs). It updates on their next load after that, or right away with `?flags=refresh`. Node services read live, so the API side was already on."
+  },
+  {
+   "id": "d152",
+   "channel": "frontend",
+   "question": "Flag cleanup: 46 flags in flags.yaml have been at 100% for over 90 days. I'll open removal PRs per owner next week unless you tell me to keep yours.",
+   "answer": null
+  },
+  {
+   "id": "d153",
+   "channel": "frontend",
+   "question": "`pnpm flags:gen` fails with `FlagSchemaError: rule.rollout must be an integer between 0 and 100 (got 12.5) at payments.wallet-v2`.",
+   "answer": "Rollout percentages are whole numbers. For finer steps use `rollout_basis_points` (0 to 10000) on that rule instead."
+  },
+  {
+   "id": "d154",
+   "channel": "frontend",
+   "question": "In Storybook every story that uses useFlag renders the off branch, no error. Can't preview the new checkout UI there.",
+   "answer": "The FlagProvider decorator in .storybook/preview.tsx gives every flag its default. Added a `flags` story parameter that the decorator passes to its static client: `parameters: { flags: { 'checkout.new-ui': true } }`."
+  },
+  {
+   "id": "d155",
+   "channel": "backend",
+   "question": "flags.isEnabled() returns false for every flag in orders-api integration tests, even ones at 100% in the console.",
+   "answer": "With NODE_ENV=test the flags client never calls the flags service and returns defaults. Call `flags.override({ 'orders.split-shipments': true })` in the test and `flags.reset()` in afterEach."
+  },
+  {
+   "id": "d156",
+   "channel": "frontend",
+   "question": "Can useFlag expose a loading state? On first paint the new checkout flashes the old UI for ~200ms until flags arrive.",
+   "answer": null
+  },
+  {
+   "id": "d157",
+   "channel": "auth",
+   "question": "`JWTExpired: \"exp\" claim timestamp check failed` for tokens issued seconds ago, but only from pods on one node.",
+   "answer": "That node's clock was 4 minutes ahead; chrony wasn't running on the custom AMI. Fixed the AMI and added `clockTolerance: '30s'` to jwtVerify so small drift doesn't log anyone out."
+  },
+  {
+   "id": "d158",
+   "channel": "auth",
+   "question": "Next auth-gateway signing key rotation is Dec 3 at 15:00 UTC. The old key stays published for 24h after that.",
+   "answer": null
+  },
+  {
+   "id": "d159",
+   "channel": "auth",
+   "question": "billing-svc rejects tokens minted for the reports job: `JWTClaimValidationFailed: unexpected \"aud\" claim value`.",
+   "answer": "billing-svc checks `audience: 'billing-api'` and the job asked for a token with audience `api://billing`. Fixed the job's token request to use the registered audience. Don't loosen the check on the API side."
+  },
+  {
+   "id": "d160",
+   "channel": "auth",
+   "question": "notify-worker's token request to auth-gateway returns `{\"error\":\"invalid_client\"}`, but the client secret matches what's in Secrets Manager.",
+   "answer": "auth-gateway expects client authentication via HTTP Basic (client_secret_basic), and the worker sent client_id and client_secret in the form body. Either send `Authorization: Basic base64(id:secret)` or set `token_endpoint_auth_method: client_secret_post` for that client in clients.yaml."
+  },
+  {
+   "id": "d161",
+   "channel": "auth",
+   "question": "Do internal service tokens need refresh tokens? It came up in review. I think a service should just request a new token when the old one expires.",
+   "answer": null
+  },
+  {
+   "id": "d162",
+   "channel": "auth",
+   "question": "reports-job gets 403 insufficient_scope from billing-svc on GET /invoices/export since it moved to OAuth tokens. Other billing endpoints work.",
+   "answer": "The export endpoint requires billing:export, not billing:read. Added that scope to the client in clients.yaml and to the `scope` parameter of the job's token request."
+  },
+  {
+   "id": "d163",
+   "channel": "auth",
+   "question": "About 1 in 50 Google logins on staging comes back to the app and then fails: auth-gateway logs `invalid_grant: Bad Request` on the code exchange.",
+   "answer": "Users double-click Continue, so the callback runs twice and the second exchange reuses an already-redeemed code. Made the callback idempotent per state value (stored in Redis with a 5 min TTL) and ignore the duplicate."
+  },
+  {
+   "id": "d164",
+   "channel": "auth",
+   "question": "Can we get a separate Google OAuth client for previews, so testing on previews can't affect the staging client's consent screen settings?",
+   "answer": null
+  },
+  {
+   "id": "d165",
+   "channel": "auth",
+   "question": "Okta rejects our login on app.fernway.dev because the redirect_uri we send starts with http:// instead of https://.",
+   "answer": "auth-gateway built the callback URL from the request protocol, which is plain http after TLS terminates at the ALB. Set `trustProxy: true` in fastify so request.protocol reads X-Forwarded-Proto."
+  },
+  {
+   "id": "d166",
+   "channel": "auth",
+   "question": "fetch calls from app.fernway.dev to api.fernway.dev don't include the session cookie. The same request works with curl and the cookie.",
+   "answer": "Cross-origin fetch doesn't send cookies unless asked. Added `credentials: 'include'` in the API client, and `Access-Control-Allow-Credentials: true` with an explicit origin (not *) in the API's CORS config."
+  },
+  {
+   "id": "d167",
+   "channel": "payments",
+   "question": "Stripe Checkout return URL: put our order id in success_url, or use the {CHECKOUT_SESSION_ID} placeholder and look it up? billing-svc does both in different places.",
+   "answer": null
+  },
+  {
+   "id": "d168",
+   "channel": "auth",
+   "question": "Inside the partner portal iframe, the admin app loops straight back to /login after a successful sign-in in Chrome.",
+   "answer": "In a cross-site iframe the session cookie would need `SameSite=None; Secure`, and Chrome partitions third-party cookies regardless. We stopped embedding admin; the partner portal opens it in a new tab instead."
+  },
+  {
+   "id": "d169",
+   "channel": "payments",
+   "question": "Stripe signature checks fail only in staging with `StripeSignatureVerificationError: Timestamp outside the tolerance zone`.",
+   "answer": "Staging verified signatures in the queue worker, and with a backlog the events got processed minutes after Stripe signed them. Verify on receipt in the HTTP handler, then enqueue the parsed event; never verify in the worker."
+  },
+  {
+   "id": "d170",
+   "channel": "payments",
+   "question": "Webhook signature verification started failing in prod right after the Stripe account migration. Raw body handling hasn't changed.",
+   "answer": "The webhook endpoint on the new account has its own whsec_ signing secret, and STRIPE_WEBHOOK_SECRET still held the old account's. Updated it in Secrets Manager and restarted billing-svc."
+  },
+  {
+   "id": "d171",
+   "channel": "payments",
+   "question": "Stripe is retrying ~300 invoice.payment_failed events our handler returned 500 on yesterday. Let them retry on their own once the fix is out, or resend from the dashboard?",
+   "answer": null
+  },
+  {
+   "id": "d172",
+   "channel": "payments",
+   "question": "Stripe returns `IdempotencyError: Keys for idempotent requests can only be used with the same parameters they were first used with` when a customer edits their cart and pays again.",
+   "answer": "Our key was the order id alone, but the amount changed. Include a cart revision number in the key (it increments whenever the cart changes) so the new amount gets a new key."
+  },
+  {
+   "id": "d173",
+   "channel": "payments",
+   "question": "Do refunds need idempotency keys too? billing-svc issues them from a queue with at-least-once delivery.",
+   "answer": null
+  },
+  {
+   "id": "d174",
+   "channel": "payments",
+   "question": "Duplicate payment_intent.succeeded webhooks are creating two fulfillment jobs for the same order.",
+   "answer": "Stripe can deliver an event more than once. We now insert event.id into processed_stripe_events (primary key) in the same transaction that creates the fulfillment job, and skip on conflict."
+  },
+  {
+   "id": "d175",
+   "channel": "payments",
+   "question": "billing-svc handler throws `CustomerNotFoundError: no account for stripe customer cus_Q8xT2mR4vLp9` for events sent with `stripe trigger charge.refunded`.",
+   "answer": "The trigger fixture creates a throwaway customer that doesn't exist in our local DB. Seed one with `pnpm --filter billing-svc seed` and pass it in: `stripe trigger charge.refunded --override charge:customer=cus_TEST_LOCAL1`."
+  },
+  {
+   "id": "d176",
+   "channel": "payments",
+   "question": "Is there a shared Stripe test-mode account for the team, or does everyone use their own? The webhook endpoint list in the shared one is a mess.",
+   "answer": null
+  },
+  {
+   "id": "d177",
+   "channel": "payments",
+   "question": "How do I test subscription renewal emails without waiting a month?",
+   "answer": "Stripe test clocks: create the customer on a test clock, subscribe them, then advance the clock past the period end. Stripe fires the invoice events as if the time had passed."
+  },
+  {
+   "id": "d178",
+   "channel": "backend",
+   "question": "openapi-fetch calls against billing-svc's generated types give `data` typed as never for every endpoint.",
+   "answer": "The spec only declared `default` responses, no 200s, and openapi-fetch derives the success type from 2xx responses. Added explicit 200 responses with schemas to the billing-svc route definitions and regenerated."
+  },
+  {
+   "id": "d179",
+   "channel": "backend",
+   "question": "Should generated API clients be committed or built in CI? Committing means noisy diffs; building means the web build depends on catalog-api's spec being available.",
+   "answer": null
+  },
+  {
+   "id": "d180",
+   "channel": "frontend",
+   "question": "Calls from apps/web to catalog-api fail with `TypeError: Failed to fetch` only on PR preview environments. Staging is fine.",
+   "answer": "catalog-api's CORS allowlist only had the staging and prod origins. Added a pattern for https://*.preview.fernway.dev to the CORS plugin config."
+  }
+ ]
+}

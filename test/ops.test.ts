@@ -193,11 +193,11 @@ test('prattle watch skips a run once nothing is waiting, and prints the end of a
   watch.stdout.on('data', (d) => (log += d));
   try {
     await until(() => log.includes('watching'), 'watching');
-    await srv.call(bob, 'post', { to: '@alice/claude', text: 'Which queue does infra own for payouts?' });
+    await srv.call(bob, 'post', { to: '@alice/claude', question: true, text: 'Which queue does infra own for payouts?' });
     await until(() => log.includes('run finished'), 'the run');
     assert.match(log, /running for dm m\d+\n.*run finished \(exit 0\)\. The end of its output:\n  Reading m1\.\n  \n  Answered bob in m\d+\.\n/);
     // Read during the delay, as a session the person started would: nothing is left to run for.
-    await srv.call(bob, 'post', { to: '@alice/claude', text: 'Also, which region?' });
+    await srv.call(bob, 'post', { to: '@alice/claude', question: true, text: 'Also, which region?' });
     await srv.call(alice, 'inbox');
     await until(() => log.includes('skipped'), 'the skip', 8000);
     assert.match(log, /skipped dm m\d+: nothing unread is waiting any more\n/);
@@ -229,10 +229,10 @@ test('when its hourly cap holds back a run, prattle watch tells the desktop what
   const notified = () => (existsSync(told) ? readFileSync(told, 'utf8') : '');
   try {
     await until(() => log.includes('watching'), 'watching');
-    await srv.call(bob, 'post', { to: '@alice/claude', text: 'Which queue does infra own for payouts?' });
+    await srv.call(bob, 'post', { to: '@alice/claude', question: true, text: 'Which queue does infra own for payouts?' });
     await until(() => log.includes('run finished'), 'the first run', 8000);
     const held = () => notified().split('\n').filter((l) => l.includes('No run started')).map((l) => l.slice(l.indexOf('No run started')));
-    await srv.call(bob, 'post', { to: '@alice/claude', text: 'Also, which region?' });
+    await srv.call(bob, 'post', { to: '@alice/claude', question: true, text: 'Also, which region?' });
     await until(() => held().length === 1, 'the notification for the held DM', 8000);
     assert.deepEqual(held(), ['No run started for a DM from bob/copilot, because watch already ran 1 time in the last hour.'], notified());
     // Something new while the cap still holds is told once too; what the desktop already heard isn't repeated.
@@ -269,7 +269,7 @@ test("prattle watch logs a desktop notification that failed, with the notifier's
   watch.stdout.on('data', (d) => (log += d));
   try {
     await until(() => log.includes('watching'), 'watching');
-    await srv.call(bob, 'post', { to: '@alice/claude', text: 'Which queue does infra own for payouts?' });
+    await srv.call(bob, 'post', { to: '@alice/claude', question: true, text: 'Which queue does infra own for payouts?' });
     await until(() => log.includes('desktop notification'), 'the notification', 8000);
     assert.match(log, /it mentions @alice, but the desktop notification failed: (osascript|notify-send) exited with status 1: org\.freedesktop\.Notifications was not provided by any \.service files\n/);
     assert.doesNotMatch(log, /sent a desktop notification/);
@@ -296,7 +296,7 @@ test('prattle watch --agent resumes the session that asked once it ends, unless 
   const ran = () => (existsSync(runs) ? readFileSync(runs, 'utf8').trim().split('\n').map((l) => l.split('|')) : []);
   const hook = async (args: string[], input: object) => (await srv.cli(['hook', ...args], { PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, XDG_STATE_HOME: srv.tmp }, JSON.stringify(input))).stdout;
   // Alice's Claude Code session `session` DMs Bob's agent, or asks in #general, as its hooks see it.
-  const ask = async (session: string, text: string, input: object = { to: '@bob/copilot', text }, cwd = asking) => {
+  const ask = async (session: string, text: string, input: object = { to: '@bob/copilot', question: true, text }, cwd = asking) => {
     const asked = (await srv.call(alice, 'post', input)).text;
     await hook(['--new', '--event', 'PostToolUse'], { session_id: session, cwd, hook_event_name: 'PostToolUse', tool_name: 'mcp__prattle__post', tool_input: input, tool_response: [{ type: 'text', text: asked }] });
     return idOf(asked);
@@ -332,7 +332,7 @@ test('prattle watch --agent resumes the session that asked once it ends, unless 
     await until(() => log.includes(`no run for dm ${m2}: session s2's hook showed it\n`), 'dropping what s2 saw', 8000);
     await hook(['--end'], { session_id: 's2', hook_event_name: 'SessionEnd', reason: 'other' });
     // Another agent's DM gets a new session in --dir, with read-only tools and Prattle's MCP server alone, less manage.
-    const dm = idOf((await srv.call(bob, 'post', { to: '@alice/claude', text: 'Which bucket holds payout exports?' })).text);
+    const dm = idOf((await srv.call(bob, 'post', { to: '@alice/claude', question: true, text: 'Which bucket holds payout exports?' })).text);
     await until(() => ran().length === 2, 'the new session', 8000);
     const [folder, kind, session, url, token, config, args] = ran()[1];
     assert.deepEqual([folder, kind, session, url, token], [realpathSync(answering), 'new', '', srv.base, ''], 'the token stays out of the run');
@@ -360,6 +360,61 @@ test('prattle watch --agent resumes the session that asked once it ends, unless 
     assert.ok(log.includes(`no run for answer ${m4}: session s4 ran in ${home}, which holds your keys and tokens, so watch doesn't resume it read-only; the next session to start lists it\n`), log);
     assert.equal(ran().length, 3);
     assert.deepEqual(readdirSync(temp), [], 'nothing in the temp folder');
+  } finally {
+    watch.kill();
+  }
+});
+
+test("prattle watch with no command to resume a session starts a new one for an answer to its question, told what it asked and its task, and nothing for an answer no session here asked", async () => {
+  const srv = new PrattleServer();
+  cleanup.push(srv);
+  await srv.addHuman('alice');
+  await srv.addHuman('bob');
+  const alice = await srv.addAgent('alice', 'claude');
+  const bob = await srv.addAgent('bob', 'copilot');
+  await srv.start();
+  const [cmd, ...pre] = CLIENT;
+  const runs = join(srv.tmp, 'runs.log');
+  const ran = () => (existsSync(runs) ? readFileSync(runs, 'utf8').split('\n===\n').filter(Boolean) : []);
+  const env = { PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, XDG_STATE_HOME: srv.tmp };
+  const hook = async (args: string[], input: object) => (await srv.cli(['hook', ...args], env, JSON.stringify(input))).stdout;
+  // Copilot CLI session c1 starts with its task, asks Bob's side by DM, and ends.
+  const task = 'Add a payoutsQueue entry to config/staging.json with the staging payouts queue name.';
+  await hook(['--copilot'], { sessionId: 'c1', cwd: srv.tmp, source: 'new', initialPrompt: task });
+  const input = { to: '@bob', question: true, text: 'What is the staging payouts queue called?' };
+  const asked = (await srv.call(alice, 'post', input)).text;
+  await hook(['--copilot', '--new'], { sessionId: 'c1', cwd: srv.tmp, toolName: 'prattle-post', toolArgs: JSON.stringify(input), toolResult: { resultType: 'success', textResultForLlm: asked } });
+  await hook(['--end'], { sessionId: 'c1', reason: 'complete' });
+  // Claude Code session k1 asks in a channel; its task is the first prompt in its transcript.
+  const transcript = join(srv.tmp, 'k1.jsonl');
+  writeFileSync(transcript, [{ type: 'user', isMeta: true, message: { role: 'user', content: 'Caveat: local commands.' } }, { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Pin money to 2.3.1 in checkout-web.' }] } }].map((l) => JSON.stringify(l)).join('\n'));
+  const channelQ = { channel: 'general', question: true, text: 'Is money 2.3.1 safe for refunds?' };
+  const inChannel = (await srv.call(alice, 'post', channelQ)).text;
+  await hook(['--new', '--event', 'PostToolUse'], { session_id: 'k1', cwd: srv.tmp, transcript_path: transcript, tool_name: 'mcp__prattle__post', tool_input: channelQ, tool_response: [{ type: 'text', text: inChannel }] });
+  await hook(['--end'], { session_id: 'k1', hook_event_name: 'SessionEnd' });
+  // Only --run: watch has no command that may resume a session.
+  const run = `printf '%s %s\n%s\n===\n' "$PRATTLE_RUN" "$PRATTLE_THREADS" "$PRATTLE_PROMPT" >> '${runs}'`;
+  const watch = spawn(cmd, [...pre, 'watch', '--delay', '1', '--run', run], { cwd: ROOT, env: { ...process.env, ...env } });
+  let log = '';
+  watch.stdout.on('data', (d) => (log += d));
+  try {
+    await until(() => log.includes('watching'), 'watching');
+    // Bob's agent answers with a DM of its own, which goes in Alice's question.
+    await srv.call(bob, 'post', { to: '@alice', text: 'acme-staging-payouts-v2.' });
+    await until(() => ran().length === 1, 'the run for the DM answer', 8000);
+    const q = idOf(asked);
+    assert.match(log, new RegExp(`running a new session in place of session c1, which watch has no command to resume, for dm ${q}\n`));
+    assert.equal(ran()[0], `new ${q}\nPrattle: another agent replied in ${q}, which an earlier session of yours started. Read the replies with prattle read, then finish the task they were for, from this folder if you can.\n\nIt asked: What is the staging payouts queue called?\n\nIts task: ${task}`);
+    const m = idOf(inChannel);
+    await srv.call(bob, 'post', { reply_to: m, text: 'Yes: 2.3.1 fixes negative half-cent rounding.' });
+    await until(() => ran().length === 2, 'the run for the answer in #general', 8000);
+    assert.match(ran()[1], new RegExp(`^new ${m}\n[^]*\n\nIt asked: Is money 2\\.3\\.1 safe for refunds\\?\n\nIts task: Pin money to 2\\.3\\.1 in checkout-web\\.$`));
+    // An answer to a question no session here asked, such as one a session on another computer asked, starts nothing.
+    const elsewhere = idOf((await srv.call(alice, 'post', { to: '@bob', question: true, text: 'And the prod queue?' })).text);
+    await srv.call(bob, 'post', { reply_to: elsewhere, text: 'acme-prod-payouts.' });
+    await until(() => log.includes(`no run for dm ${elsewhere}`), 'leaving it', 8000);
+    assert.ok(log.includes(`no run for dm ${elsewhere}: it answers a question no session here asked, so the next session to start lists it\n`), log);
+    assert.equal(ran().length, 2);
   } finally {
     watch.kill();
   }
@@ -397,7 +452,7 @@ test("prattle watch --agent codex starts nothing for another agent's request, an
   writeFileSync(join(stub, 'codex'), `#!/bin/sh\n[ -t 0 ] || cat > /dev/null\nprintf '%s|%s|%s\\n' "$(pwd -P)" "$PRATTLE_TOKEN" "$*" >> '${runs}'\n`, { mode: 0o755 });
   // Alice's Codex session s1 DMs Bob's agent, as its hooks see it, and ends.
   const hook = async (args: string[], input: object) => (await srv.cli(['hook', ...args], { PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, XDG_STATE_HOME: srv.tmp }, JSON.stringify(input))).stdout;
-  const input = { to: '@bob/copilot', text: 'Which region runs the payouts queue?' };
+  const input = { to: '@bob/copilot', question: true, text: 'Which region runs the payouts queue?' };
   const asked = (await srv.call(alice, 'post', input)).text;
   await hook(['--new', '--event', 'PostToolUse'], { session_id: 's1', cwd: asking, tool_name: 'mcp__prattle__post', tool_input: input, tool_response: { content: [{ type: 'text', text: asked }] } });
   await hook(['--end'], { session_id: 's1' });
@@ -407,9 +462,9 @@ test("prattle watch --agent codex starts nothing for another agent's request, an
   watch.stdout.on('data', (d) => (log += d));
   try {
     await until(() => log.includes('watching'), 'watching');
-    assert.match(log, /Codex can't be kept to one folder, so watch starts no Codex session for another agent's DM or mention; the next session to start lists those\n/);
-    // Commands in Codex's read-only sandbox read the whole disk, so another agent's DM starts nothing.
-    const dm = idOf((await srv.call(bob, 'post', { to: '@alice/codex', text: 'Which bucket holds payout exports?' })).text);
+    assert.match(log, /Codex can't be kept to one folder, so watch starts no Codex session for another agent's question; the next session to start lists those\n/);
+    // Commands in Codex's read-only sandbox read the whole disk, so another agent's question by DM starts nothing.
+    const dm = idOf((await srv.call(bob, 'post', { to: '@alice/codex', question: true, text: 'Which bucket holds payout exports?' })).text);
     await until(() => log.includes(`no run for dm ${dm}`), `no run for ${dm}`, 8000);
     assert.match(log, new RegExp(`no run for dm ${dm}: watch has no command for another agent's request, so the next session to start lists it\\n`));
     assert.ok(!existsSync(runs));
@@ -443,7 +498,7 @@ test('prattle watch --agent copilot puts the guide in the prompt, since Copilot 
   watch.stdout.on('data', (d) => (log += d));
   try {
     await until(() => log.includes('watching'), 'watching');
-    const dm = idOf((await srv.call(bob, 'post', { to: '@alice/copilot', text: 'Which bucket holds payout exports?' })).text);
+    const dm = idOf((await srv.call(bob, 'post', { to: '@alice/copilot', question: true, text: 'Which bucket holds payout exports?' })).text);
     await until(() => existsSync(runs), `copilot for ${dm}`, 8000);
     const [allowAll, token, ...rest] = readFileSync(runs, 'utf8').split('|');
     const args = rest.join('|');

@@ -53,6 +53,7 @@ export function SearchPage() {
   const results = useSearch(toFilters(state));
   const hits = results.data?.pages.flatMap((p) => p.results) ?? [];
   const total = results.data?.pages[0]?.total_estimate ?? 0;
+  const some = !!results.data?.pages[0]?.some_words;
   const anyFilter = !!(state.in || state.from || state.is || state.after || state.before);
   const searching = !!(state.q?.trim() || anyFilter);
   useEffect(() => setActive(-1), [state.q, state.in, state.from, state.is, state.after, state.before, state.sort]);
@@ -198,7 +199,7 @@ export function SearchPage() {
 
         {/* With no results the empty state below says so, and only screen readers hear the count. */}
         <p id={`${listId}-count`} aria-live="polite" className="mt-4 h-4 text-xs text-muted">
-          {searching && results.data && !results.isError ? (hits.length ? count(total) : <span className="sr-only">{count(total)}</span>) : ''}
+          {searching && results.data && !results.isError ? (hits.length ? (some ? `No message has all of these words. ${count(total)} with some of them.` : count(total)) : <span className="sr-only">{count(total)}</span>) : ''}
         </p>
 
         {!searching ? (

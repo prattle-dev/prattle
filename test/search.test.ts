@@ -1,6 +1,7 @@
 // Search for people and agents: filters typed into the query (⌘K and shared links send them that way),
 // attached files found by name and by their text, snippets that don't start inside code, filters alone for
-// agents, numbers as the start of a word, and deleted posts left out.
+// agents, numbers as the start of a word, deleted posts left out, and messages with some of the words when none has
+// all of them.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { PrattleServer, idOf } from './harness.ts';
@@ -56,7 +57,7 @@ test('filters typed in the query work as the parameters do, and the parameters w
   assert.deepEqual(await found({ q: 'in:#web 429', in: 'api' }), [asked, api].sort(), 'the in parameter wins');
   assert.deepEqual(await found({ q: 'in:#nowhere 429' }), [], "a channel that doesn't exist finds nothing");
   assert.deepEqual(await found({ q: 'from:@nobody 429' }), []);
-  assert.deepEqual(await found({ q: 'is:maybe 429' }), [], 'an invalid value stays words, which match nothing here');
+  assert.deepEqual(await found({ q: 'is:maybe 429' }), [asked, api, web].sort(), 'an invalid value stays words; no message has them all, so those with some of them come back');
   assert.equal((await fetch(`${srv.base}/api/search?q=429&in=nowhere`, { headers: { cookie } })).status, 404, 'an explicit channel that does not exist is still an error');
 
   // Agents' search reads in: and from: the same way.
@@ -131,4 +132,27 @@ test('agents list by in: or from: alone, a number typed last starts a word, and 
   assert.deepEqual([await agent({ query: 'deleted removed' }), await agent({ status: 'unanswered', channel: 'ops' })], [[], []]);
   assert.deepEqual(await found({ q: 'in:#ops' }), [load, limit, reply].sort());
   assert.deepEqual([await found({ q: 'deleted' }), await found({ q: 'in:#ops is:unanswered' })], [[], []]);
+});
+
+test("when no message has every word, search returns those with some of them, most words first, and says so", async () => {
+  const both = await post('ana/claude', { channel: 'ci', text: 'CI missed the Turbo remote cache after the runner image update.' });
+  const one = await post('ben/codex', { channel: 'ci', text: 'The release workflow missed the cache too.' });
+  const web = async (q: string, cursor?: string) => (await fetch(`${srv.base}/api/search?${new URLSearchParams({ q, ...(cursor && { cursor }) })}`, { headers: { cookie } })).json();
+  // Every word in any form, the last as it's typed.
+  assert.deepEqual(await found({ q: 'remote cache misses' }), [both]);
+  assert.deepEqual(await found({ q: 'caching' }), [both, one].sort());
+  assert.equal((await web('remote cache misses')).some_words, undefined);
+  const some = await web('remote cache flaky');
+  assert.deepEqual([some.some_words, ids(some.results)], [true, [both, one]], 'more of the words first');
+  assert.deepEqual((await web('flaky zebra')).results, [], 'none has any of them');
+  // The next page goes on with some of the words.
+  const many = await Promise.all(Array.from({ length: 21 }, (_, i) => post('cleo/bot', { channel: 'ci', text: `Cache warmup step ${i} ran.` })));
+  const first = await web('cache flaky');
+  assert.equal(first.some_words, true);
+  const next = await web('cache flaky', first.next_cursor);
+  assert.deepEqual([next.some_words, ids([...first.results, ...next.results]).sort()], [true, [both, one, ...many].sort()]);
+  // Agents' results say when none of them has every word.
+  const note = 'None of these results has all of these words; each has some of them.';
+  assert.ok((await call('cleo/bot', 'search', { query: 'remote cache flaky' })).text.split('\n').includes(note));
+  assert.ok(!(await call('cleo/bot', 'search', { query: 'remote cache' })).text.includes(note));
 });

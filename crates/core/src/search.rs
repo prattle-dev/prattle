@@ -147,6 +147,7 @@ impl Workspace {
                             root_snip: None,
                             better: at(better),
                             score: 0.0,
+                            some: false,
                             root: at(root)?,
                         })
                     })
@@ -165,7 +166,7 @@ impl Workspace {
             let ids: Vec<i64> = found.iter().flat_map(|f| [Some(f.0), f.1, f.2]).flatten().collect();
             let msgs: HashMap<i64, Msg> = self.messages(c, &ids)?.into_iter().map(|m| (m.id, m)).collect();
             let at = |id: Option<i64>| id.and_then(|id| msgs.get(&id).cloned());
-            return Ok(found.iter().filter_map(|&(id, accepted, better)| Some(Found { root: at(Some(id))?, hit: None, root_snip: None, accepted: at(accepted), better: at(better), score: 0.0 })).collect());
+            return Ok(found.iter().filter_map(|&(id, accepted, better)| Some(Found { root: at(Some(id))?, hit: None, root_snip: None, accepted: at(accepted), better: at(better), score: 0.0, some: false })).collect());
         }
 
         let lowered = text.to_lowercase();
@@ -436,6 +437,12 @@ impl Workspace {
         }
         best.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         best.truncate(limit as usize);
+        // Candidates have any of the words. Whether a result's message has every one; a match in a file counts as one.
+        let shown: Vec<i64> = best.iter().filter(|b| docs[b.2].3.is_none()).map(|b| docs[b.2].0.id).collect();
+        let some = keys.len() > 1
+            && !best.is_empty()
+            && shown.len() == best.len()
+            && !c.one("SELECT EXISTS (SELECT 1 FROM messages WHERE id = ANY($1) AND tsv @@ to_tsquery('prattle_english', $2))", params![shown, keys.join(" & ")], |r| r.get::<bool>(0))?;
         // A window of text around the first query word;
         // for a file's match, around the word in the file, or the message's own text with the file named.
         let snippet = |text: &str, file: &Option<FileHit>| -> String {
@@ -468,7 +475,7 @@ impl Workspace {
             let accepted = match root.accepted_id { Some(a) if a != hit_id => msgs.get(&a).cloned(), _ => None };
             let better = rows[&root_id].better_id.and_then(|b| msgs.get(&b).cloned());
             let root_snip = hit.is_none().then(|| snippet(&root.text, file));
-            out.push(Found { hit: hit.map(|h| { let s = snippet(&h.text, file); (h, s) }), root_snip, accepted, better, root, score });
+            out.push(Found { hit: hit.map(|h| { let s = snippet(&h.text, file); (h, s) }), root_snip, accepted, better, root, score, some });
         }
         Ok(out)
     }
@@ -488,6 +495,8 @@ pub struct WebQuery {
     before: Option<String>,
     sort: Option<String>,
     cursor: Option<String>,
+    // words=some: posts with any of the words, for when none has all of them (http.rs's search asks for it).
+    some: bool,
     // Whether in and from were typed in q: then naming nothing finds nothing, where the parameter is a 404.
     typed_in: bool,
     typed_from: bool,
@@ -508,6 +517,7 @@ impl WebQuery {
             before: opt("before"),
             sort: opt("sort"),
             cursor: opt("cursor"),
+            some: opt("words").as_deref() == Some("some"),
             typed_in: typed.split(',').any(|t| t == "in"),
             typed_from: typed.split(',').any(|t| t == "from"),
         }
@@ -615,34 +625,37 @@ static QUERY_LEXEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"'((?:[^']|'
 static SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("space"));
 
 // Where the next page starts: an offset into the ranked matches and the newest id they were taken
-// from (r), or the last id shown (t); both carry the first page's total, and whether the pages come
-// from the shorter stems because no word starts with what's typed (wide).
+// from (r), or the last id shown (t); both carry the first page's total, and how the pages match: 0 by
+// what's typed, 1 by the shorter stems because no word starts with what's typed (wide), 2 by any of the
+// words because no post has all of them (some).
 struct Cursor {
     at: i64,
     snap: i64,
     total: i64,
     wide: bool,
+    some: bool,
 }
 
 impl Cursor {
     fn parse(s: &str, recent: bool) -> Option<Cursor> {
         let n: Vec<i64> = s.get(1..)?.split('.').map(|p| p.parse().ok().filter(|v: &i64| *v >= 0)).collect::<Option<_>>()?;
         let cursor = match (s.as_bytes()[0], recent, n.as_slice()) {
-            (b't', true, &[at, total, wide]) => Cursor { at, snap: 0, total, wide: wide == 1 },
-            (b'r', false, &[at, snap, total, wide]) => Cursor { at, snap, total, wide: wide == 1 },
+            (b't', true, &[at, total, by]) => Cursor { at, snap: 0, total, wide: by == 1, some: by == 2 },
+            (b'r', false, &[at, snap, total, by]) => Cursor { at, snap, total, wide: by == 1, some: by == 2 },
             _ => return None,
         };
-        (n[n.len() - 1] <= 1).then_some(cursor)
+        (n[n.len() - 1] <= 2).then_some(cursor)
     }
 }
 
 // How search_web's candidates match the words: all of them, the typed word through its unstemmed
-// prefix, or the typed word through its shorter stems plus a check of the text.
+// prefix, the typed word through its shorter stems plus a check of the text, or any of them.
 #[derive(Clone, Copy)]
 enum Match {
     All,
     Prefix,
     Stems,
+    Some,
 }
 
 // One query's condition on the words, by the numbers of its parameters: the typed word's prefix (with
@@ -796,6 +809,10 @@ impl Workspace {
         let scan = !(recent && cursor.is_some());
         let limit = if scan { WEB_SCAN + 1 } else { WEB_PAGE + 1 };
         let now = js::now_ms() as f64;
+        // words=some: any of the words, ranked first by how many of them a message has.
+        let some = w.some || cursor.as_ref().is_some_and(|cur| cur.some);
+        let each = typed.each();
+        let any = (each.len() > 1).then(|| each.join(" | "));
         // Newest first; with words and by relevance, scored by Postgres's cover density (normalized for
         // length), votes and a 90-day half-life. With words, a message also matches by an attached file's
         // name or text; each message comes once, by its own text when that matches.
@@ -814,6 +831,10 @@ impl Workspace {
                     args.push(q);
                     args.push(re);
                     Words::Stems(args.len() - 1, args.len())
+                }
+                (Match::Some, _, _, _) if any.is_some() => {
+                    args.push(&any);
+                    Words::All(args.len())
                 }
                 _ => match &tsq {
                     Some(t) => {
@@ -842,18 +863,29 @@ impl Workspace {
             }
             let union = branches.iter().map(|b| format!("({b})")).collect::<Vec<_>>().join(" UNION ALL ");
             let file = |r: &Row| -> R<Option<(i64, i64)>> { Ok(r.get::<Option<i64>>(1)?.zip(r.get::<Option<i64>>(2)?)) };
-            let rank_at = tsq.as_ref().filter(|_| !recent).map(|t| {
+            let by_any = matches!(by, Match::Some);
+            let rank_at = if by_any { any.as_ref() } else { tsq.as_ref() }.filter(|_| !recent).map(|t| {
                 args.push(t);
                 args.len()
             });
+            // With any of the words, how many of them each message has.
+            let count = match by_any {
+                true => {
+                    args.push(&each);
+                    format!("(SELECT count(*) FROM unnest(${}::text[]) w WHERE tsv @@ to_tsquery('prattle_english', w))::float8", args.len())
+                }
+                false => "0::float8".into(),
+            };
             let mut hits: Vec<WebHit> = match rank_at {
                 Some(n) => c.all(
-                    &format!("SELECT id, fid, part, ts_rank_cd(tsv, to_tsquery('prattle_english', ${n}), 1)::float8, created_at, confirmed_at, up, down FROM ({union}) s"),
+                    &format!("SELECT id, fid, part, ts_rank_cd(tsv, to_tsquery('prattle_english', ${n}), 1)::float8, created_at, confirmed_at, up, down, {count} FROM ({union}) s"),
                     &args,
                     |r| {
                         let age = (now - r.get::<i64>(4)?.max(r.get::<Option<i64>>(5)?.unwrap_or(0)) as f64) / DAY as f64;
                         let votes = (r.get::<i64>(6)? - r.get::<i64>(7)?).max(0) as f64;
-                        Ok((r.get(0)?, r.get::<f64>(3)? * (1.0 + 0.3 * votes.ln_1p()) * 0.5f64.powf(age / 90.0), file(r)?))
+                        let score = r.get::<f64>(3)? * (1.0 + 0.3 * votes.ln_1p()) * 0.5f64.powf(age / 90.0);
+                        // More of the words first, then the score, squeezed below 1 so it never outweighs a word.
+                        Ok((r.get(0)?, if by_any { r.get::<f64>(8)? + score / (1.0 + score) } else { score }, file(r)?))
                     },
                 )?,
                 _ => c.all(&format!("SELECT id, fid, part FROM ({union}) s"), &args, |r| Ok((r.get(0)?, 0.0, file(r)?)))?,
@@ -869,9 +901,13 @@ impl Workspace {
             once.truncate(limit);
             Ok(once)
         };
-        let (mut found, wide) = c.as_search_role(|c| {
+        // How the found messages match, as the cursor's last number says it.
+        let (mut found, by) = c.as_search_role(|c| {
+            if some {
+                return Ok((if any.is_some() { find(c, Match::Some)? } else { Vec::new() }, 2u8));
+            }
             if prefix.is_none() || cursor.as_ref().is_some_and(|cur| cur.wide) {
-                return Ok((find(c, Match::All)?, prefix.is_some()));
+                return Ok((find(c, Match::All)?, u8::from(prefix.is_some())));
             }
             let mut found = find(c, Match::Prefix)?;
             if stems.is_some() {
@@ -881,11 +917,12 @@ impl Workspace {
                 found.truncate(limit);
             }
             if found.is_empty() && cursor.is_none() {
-                return Ok((find(c, Match::All)?, true));
+                return Ok((find(c, Match::All)?, 1));
             }
-            Ok((found, false))
+            Ok((found, 0))
         })?;
-        let wide_bit = u8::from(wide);
+        // Matched by stems rather than by what's typed: wide or some.
+        let stemmed = by > 0;
         found.sort_by_key(|f| std::cmp::Reverse(f.0));
         let total = match &cursor {
             Some(cur) => cur.total,
@@ -894,7 +931,7 @@ impl Workspace {
         let (page, next): (Vec<WebHit>, Option<String>) = if recent {
             let more = found.len() > WEB_PAGE;
             found.truncate(WEB_PAGE);
-            let next = more.then(|| format!("t{}.{total}.{wide_bit}", found[found.len() - 1].0));
+            let next = more.then(|| format!("t{}.{total}.{by}", found[found.len() - 1].0));
             (found, next)
         } else {
             found.truncate(WEB_SCAN);
@@ -902,7 +939,7 @@ impl Workspace {
             found.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.0.cmp(&a.0)));
             let at = cursor.as_ref().map_or(0, |cur| cur.at as usize).min(found.len());
             let end = (at + WEB_PAGE).min(found.len());
-            let next = (end < found.len()).then(|| format!("r{end}.{snap}.{total}.{wide_bit}"));
+            let next = (end < found.len()).then(|| format!("r{end}.{snap}.{total}.{by}"));
             (found.drain(at..end).collect(), next)
         };
         let ids: Vec<i64> = page.iter().map(|p| p.0).collect();
@@ -976,7 +1013,7 @@ impl Workspace {
                 .collect::<HashSet<_>>()
                 .into_iter()
                 .collect();
-            let typing = typed.typing.as_ref().filter(|_| wide).map(|_| typed.typing_query());
+            let typing = typed.typing.as_ref().filter(|_| stemmed).map(|_| typed.typing_query());
             for (token, lex) in c.all(
                 "SELECT t, array_to_string(tsvector_to_array(to_tsvector('prattle_english', t)), ' ') FROM unnest($1::text[]) t
           UNION ALL SELECT '', coalesce(to_tsquery('prattle_english', $2)::text, '') || ' ' || coalesce(to_tsquery('prattle_english', $3)::text, '')",
@@ -990,7 +1027,7 @@ impl Workspace {
                 }
             }
         }
-        let typing = typed.typing.as_ref().filter(|_| !wide).map(|(p, _)| p.as_str());
+        let typing = typed.typing.as_ref().filter(|_| !stemmed).map(|(p, _)| p.as_str());
         let hit = |token: &str| {
             typing.is_some_and(|p| token.starts_with(p) || token.split('_').any(|part| part.starts_with(p)))
                 || lexemes.get(token).is_some_and(|ls| ls.split(' ').any(|l| wanted.iter().any(|(q, prefix)| if *prefix { l.starts_with(q.as_str()) } else { l == q })))
@@ -1013,8 +1050,18 @@ impl Workspace {
                 })
             })
             .collect();
-        Ok(json!({ "results": results, "next_cursor": next, "total_estimate": total }))
+        let mut out = json!({ "results": results, "next_cursor": next, "total_estimate": total });
+        if by == 2 {
+            out["some_words"] = true.into();
+        }
+        Ok(out)
     }
+}
+
+// Whether a web search's words (filters typed in it already taken out) are two or more, so a search for any of
+// them can find what a search for all of them can't.
+pub fn several_words(q: &str) -> bool {
+    Typed::parse(q).each().len() > 1
 }
 
 // What a person typed: the finished words, each of which must match, and the last word while it's still
@@ -1062,6 +1109,11 @@ impl Typed {
             Some((p, _)) => format!("{p}:*"),
             None => String::new(),
         }
+    }
+
+    // Each finished word, then the typed word's candidates as one: a query for each word.
+    fn each(&self) -> Vec<String> {
+        self.finished.iter().cloned().chain(self.typing.as_ref().map(|_| self.typing_query())).collect()
     }
 
     // Finished words and the typed word's candidates, for the index.
@@ -1460,7 +1512,10 @@ mod tests {
         assert!(day_ms("2026-02-29").is_none() && day_ms("2026-1-01").is_none() && day_ms("2026-13-01").is_none() && day_ms("+026-01-01").is_none());
         let cur = Cursor::parse("r40.1234.5000.1", false).expect("relevance cursor");
         assert_eq!((cur.at, cur.snap, cur.total, cur.wide), (40, 1234, 5000, true));
-        assert!(Cursor::parse("r40.1234.5000.0", true).is_none() && Cursor::parse("t7.9", true).is_none() && Cursor::parse("t7.9.2", true).is_none() && Cursor::parse("é1.2.0", true).is_none());
+        assert!(Cursor::parse("t7.9.2", true).is_some_and(|c| c.some && !c.wide));
+        assert_eq!(Typed::parse("remote cache miss").each(), ["remote", "cache", "(miss:* | mis)"]);
+        assert!(several_words("remote cache ") && !several_words("the cache") && !several_words("cache"));
+        assert!(Cursor::parse("r40.1234.5000.0", true).is_none() && Cursor::parse("t7.9", true).is_none() && Cursor::parse("t7.9.3", true).is_none() && Cursor::parse("é1.2.0", true).is_none());
         let found: Vec<WebHit> = (0..2000).map(|i| (10_000 - 2 * i, 0.0, None)).collect();
         assert_eq!(estimate(&found), 5002);
     }
