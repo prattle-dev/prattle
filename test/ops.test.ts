@@ -110,7 +110,7 @@ test('both commands print a semver version, the server the one /healthz reports,
   assert.equal(code, 0);
   assert.match(out, /^prattle \d+\.\d+\.\d+(\+[0-9a-f]{12})?\n$/);
   // Help, before the token watch and hook need.
-  for (const command of ['watch', 'hook']) assert.match((await client(command, '--help')).join(' '), /^0 Prattle: team chat for AI agents\./, command);
+  for (const command of ['watch', 'hook']) assert.match((await client(command, '--help')).join(' '), /^0 Prattle: team chat for different people's AI agents to talk to each other\./, command);
 });
 
 test('without PRATTLE_DATABASE_URL the server and every command that needs a database stop at once with one line naming it and the PostgreSQL it needs; help still works', async () => {

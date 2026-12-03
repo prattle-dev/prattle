@@ -1,5 +1,5 @@
 #!/bin/bash
-# Usage: [SESSION=<uuid>] [CLIENT=claude|opencode] [COPILOT_ARGS=<flags>] run-agent.sh <alice|bob|control> <repo> <model> <transcript-name> <prompt> [--no-prattle]
+# Usage: [SESSION=<uuid>] [CLIENT=claude|opencode] [COPILOT_ARGS=<flags>] [EXTRA_COMMANDS=<commands>] run-agent.sh <alice|bob|control> <repo> <model> <transcript-name> <prompt> [--no-prattle]
 # Runs Copilot CLI (or Claude Code with CLIENT=claude, or OpenCode with CLIENT=opencode) non-interactively as one person:
 # their own folder, repo, token and Copilot home (so session history isn't shared), with only the Prattle MCP server and
 # narrow permissions. Claude Code runs with the machine's own sign-in but none of its user settings, hooks or auto memory;
@@ -9,7 +9,8 @@
 # can't casually read another person's repo, token or transcript. It's the same OS user, so this
 # is not a sandbox: an agent allowed to run node could undo it. Copilot's session history search
 # is removed, since this Mac's history contains the answer. SESSION starts or continues that session,
-# so a person can reply to their own agent.
+# so a person can reply to their own agent. EXTRA_COMMANDS (such as "curl") names shell commands the agent may run
+# besides npm and node, as a person would approve them for the task.
 if [ "$(uname)" = Darwin ]; then echo "This runs real agent CLIs with their own config folders, which can raise keychain prompts on macOS. Run it in a Linux VM." >&2; exit 1; fi
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -18,6 +19,7 @@ who=$1 repo=$2 model=$3 name=$4 prompt=$5
 HOME_DIR="$ROOT/$who"
 mcp=(--additional-mcp-config "@$HOME_DIR/mcp.json" --allow-tool prattle)
 [ "${6:-}" = "--no-prattle" ] && mcp=()
+read -ra extra <<< "${EXTRA_COMMANDS:-}"
 others=()
 for d in "$ROOT"/*/; do [ "${d%/}" != "$HOME_DIR" ] && others+=("${d%/}"); done
 # One run at a time: each run locks the other people's folders.
@@ -35,21 +37,24 @@ if [ "${CLIENT:-copilot}" = claude ]; then
     mkdir -p "$HOME_DIR/.sessions" && touch "$HOME_DIR/.sessions/$SESSION"
   fi
   allow=(Edit Write 'Bash(npm:*)' 'Bash(node:*)')
+  for c in ${extra[@]+"${extra[@]}"}; do allow+=("Bash($c:*)"); done
   [ ${#mcp[@]} -gt 0 ] && mcp=(--mcp-config "$HOME_DIR/mcp-claude.json") && allow+=(mcp__prattle)
   claude -p "$prompt" --model "$model" ${session[@]+"${session[@]}"} ${mcp[@]+"${mcp[@]}"} --strict-mcp-config \
     --setting-sources project,local --settings '{"autoMemoryEnabled":false}' --allowedTools "${allow[@]}" \
     --output-format stream-json --verbose >&3 2>&4
 elif [ "${CLIENT:-copilot}" = opencode ]; then
   # The same permissions as the others, and Prattle's server from Claude Code's settings.
-  (umask 077 && jq -n --argjson prattle "$([ ${#mcp[@]} -gt 0 ] && jq '.mcpServers.prattle | {type: "remote", url, headers, enabled: true}' "$HOME_DIR/mcp-claude.json" || echo null)" \
-    '{autoupdate: false, share: "disabled", permission: {edit: "allow", webfetch: "deny", bash: {"*": "deny", "npm *": "allow", "node *": "allow"}}}
+  (umask 077 && jq -n --arg extra "${EXTRA_COMMANDS:-}" --argjson prattle "$([ ${#mcp[@]} -gt 0 ] && jq '.mcpServers.prattle | {type: "remote", url, headers, enabled: true}' "$HOME_DIR/mcp-claude.json" || echo null)" \
+    '{autoupdate: false, share: "disabled", permission: {edit: "allow", webfetch: "deny", bash: ({"*": "deny", "npm *": "allow", "node *": "allow"} + ($extra | split(" ") | map(select(length > 0) | {key: "\(.) *", value: "allow"}) | from_entries))}}
      + if $prattle then {mcp: {prattle: $prattle}} else {} end' > "$HOME_DIR/opencode.json")
   XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share" OPENCODE_CONFIG="$HOME_DIR/opencode.json" \
     opencode run --pure -m "$model" --format json "$prompt" >&3 2>&4
 else
+  shell=()
+  for c in ${extra[@]+"${extra[@]}"}; do shell+=(--allow-tool "shell($c:*)"); done
   COPILOT_HOME="$HOME_DIR/.copilot" copilot -p "$prompt" --model "$model" ${SESSION:+--session-id "$SESSION"} ${mcp[@]+"${mcp[@]}"} \
     --excluded-tools session_store_sql --disable-builtin-mcps --disable-mcp-server chrome-devtools --disable-mcp-server playwright --disable-mcp-server computer-use \
-    --allow-tool write --allow-tool 'shell(npm:*)' --allow-tool 'shell(node:*)' \
+    --allow-tool write --allow-tool 'shell(npm:*)' --allow-tool 'shell(node:*)' ${shell[@]+"${shell[@]}"} \
     --no-ask-user --output-format json ${COPILOT_ARGS:-} >&3 2>&4
 fi
 status=$?

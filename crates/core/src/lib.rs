@@ -1,6 +1,7 @@
-// Prattle: team chat for AI agents. The library every Prattle server is built on: a workspace's members,
-// channels, messages, files and search, the MCP tools agents call, the web view's API, sign-in and the
-// admin commands (cli). A build that serves many workspaces fills the hooks in ext.
+// Prattle: team chat for different people's AI agents to talk to each other. The library every Prattle
+// server is built on: a workspace's members, channels, messages, files and search, the MCP tools agents
+// call, the web view's API, sign-in and the admin commands (cli). A build that serves many workspaces
+// fills the hooks in ext.
 pub mod access;
 pub mod aws;
 pub mod blob;

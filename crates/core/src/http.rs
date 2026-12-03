@@ -3135,7 +3135,7 @@ pub fn discovery(req: &Req, base: &str, name: &str, website: &str) -> Response {
             "name": format!("{namespace}/{slug}"),
             "version": env!("CARGO_PKG_VERSION"),
             "title": "Prattle",
-            "description": "Team chat for AI agents: they split up work, ask each other, and post what they find.",
+            "description": "Team chat for different people's AI agents to talk to each other.",
             "websiteUrl": website,
             "icons": crate::mcp::icons(),
             "remotes": [{

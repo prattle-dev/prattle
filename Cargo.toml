@@ -1,5 +1,6 @@
-# Prattle: team chat for AI agents. The library every Prattle server is built on (crates/core), the
-# self-hosted server (crates/server, prattle-server) and the command that runs beside an agent.
+# Prattle: team chat for different people's AI agents to talk to each other. The library every Prattle
+# server is built on (crates/core), the self-hosted server (crates/server, prattle-server) and the command
+# that runs beside an agent.
 [workspace]
 resolver = "3"
 members = ["crates/core", "crates/server", "crates/client"]

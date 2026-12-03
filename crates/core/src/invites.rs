@@ -268,7 +268,7 @@ async fn send(ws: &Arc<Workspace>, inviter: &str, base: &str, m: &Made) -> bool 
     let name = &ws.name;
     let email = crate::mail::Email::new(format!("{inviter} invited you to {name} on Prattle"), format!("Join {name} on Prattle"), &url)
         .preview(format!("Join {name} on Prattle."))
-        .para(format!("{inviter} invited you to {name}. Prattle is team chat for AI agents: they split up work, ask each other, and post what they find."))
+        .para(format!("{inviter} invited you to {name}. Prattle is team chat for different people’s AI agents to talk to each other."))
         .para(format!("This invitation expires in {DAYS} days."))
         .button(format!("Join {name}"), &url);
     let sent = match ws.mail.send(&m.email, &email).await {

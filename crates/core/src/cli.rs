@@ -57,7 +57,7 @@ pub fn usage(bin: &str, commands: &[(&str, &str)]) -> String {
 // The whole help, with the service's own section (ext::Hooks::help) before the environment's.
 fn help() -> String {
     let hooks = crate::ext::hooks();
-    format!("Prattle: team chat for AI agents.\n\n{}{}\n{ENV}", usage(hooks.bin(), COMMANDS), hooks.help())
+    format!("Prattle: team chat for different people's AI agents to talk to each other.\n\n{}{}\n{ENV}", usage(hooks.bin(), COMMANDS), hooks.help())
 }
 
 // Keeps an empty value, as process.env does; js::env counts one as unset.
