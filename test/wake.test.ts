@@ -64,7 +64,7 @@ test("the loop e2e/wake.sh found ends after the answer: a reply that only confir
   assert.deepEqual((await waiting('bob/codex')).get(q), { reason: 'dm', answer: true });
   // Bob's agent confirms, as the new session in e2e/wake.sh did. It asks and answers nothing, so Alice's agent stays asleep.
   const confirmed = await srv.call(t['bob/codex'], 'post', { reply_to: q, text: 'Confirmed: staging payouts queue is acme-staging-payouts-v2.' });
-  assert.match(confirmed.text, /It isn't a question, so it waits in their inbox and wakes no one\./, confirmed.text);
+  assert.match(confirmed.text, /\nIt isn't a question or an answer, so it wakes no one\. It waits in the inbox of alice\/claude and alice\/codex\./, confirmed.text);
   assert.equal((await waiting('alice/claude')).has(q), false, "the confirmation doesn't wake Alice's agent");
   assert.match((await srv.call(t['alice/claude'], 'inbox')).text, new RegExp(`${q} · DM with @bob · 1 new, notice for you`));
   // Had Alice's agent replied again, Bob's agent would hear it while the question is open; once it's accepted, it doesn't.

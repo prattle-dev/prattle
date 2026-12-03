@@ -10,6 +10,8 @@
 //   npm run sanitize -- --baseline           also run the load test against the release build
 //   npm run sanitize -- --plan <file.json>   check another crate built on this server's library, as PLAN's
 //                                            fields say; a plan with "record" records a full pass
+//   npm run sanitize -- --names              only check that every test the plan names for Miri exists, as
+//                                            every run does first; a test runs it per commit
 //
 // What it checks is PLAN: this workspace's prattle-server by default. Both builds use the nightly Rust
 // pinned in NIGHTLY with -Zbuild-std, so the standard library is instrumented too (ThreadSanitizer reports
@@ -160,10 +162,31 @@ type Part = (typeof PARTS)[number];
 
 const only = value('--only');
 const skip = new Set((value('--skip') ?? '').split(',').filter(Boolean));
-const known = new Set(['--only', '--skip', '--baseline', '--plan', only, value('--skip'), value('--plan')]);
+const known = new Set(['--only', '--skip', '--baseline', '--plan', '--names', only, value('--skip'), value('--plan')]);
 if ((only && only !== 'audit' && !BUILDS.includes(only as Build)) || [...skip].some((p) => !PARTS.includes(p as Part)) || args.some((a) => !known.has(a))) {
-  console.error('Usage: npm run sanitize -- [--only address|thread|audit] [--skip build,unit,suite,bench,miri,audit] [--baseline] [--plan <file.json>]');
+  console.error('Usage: npm run sanitize -- [--only address|thread|audit] [--skip build,unit,suite,bench,miri,audit] [--baseline] [--plan <file.json>] [--names]');
   process.exit(2);
+}
+// Each Miri test, as `module::tests::name`, is a `fn name(` in its module's file (module.rs, or the file a
+// `#[path]` gives it): one the plan names that no longer exists would otherwise surface only when Miri runs, minutes in.
+{
+  const sources = execFileSync('git', ['ls-files', '*.rs'], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter(Boolean);
+  const text = new Map(sources.map((f) => [f, readFileSync(join(ROOT, f), 'utf8')]));
+  const pathed = [...text].flatMap(([f, s]) => [...s.matchAll(/#\[path = "([^"]+)"\]\s*(?:pub(?:\([^)]*\))? )?mod (\w+)/g)].map((m) => [m[2], join(f, '..', m[1])]));
+  const missing = MIRI_TESTS.filter((test) => {
+    const parts = test.split('::');
+    const module = parts[parts.lastIndexOf('tests') - 1];
+    const files = [...sources.filter((f) => f.endsWith(`/${module}.rs`) || f.endsWith(`/${module}/mod.rs`)), ...pathed.filter(([m]) => m === module).map(([, f]) => f)];
+    return !files.some((f) => text.get(f)?.includes(`fn ${parts.at(-1)}(`));
+  });
+  if (missing.length) {
+    console.error(`${PLAN.name}: no test for ${missing.join(', ')}. Take it out of the plan's Miri tests, or fix its name.`);
+    process.exit(1);
+  }
+  if (args.includes('--names')) {
+    console.log(`${PLAN.name}: all ${MIRI_TESTS.length} Miri tests exist.`);
+    process.exit(0);
+  }
 }
 const builds = BUILDS.filter((b) => !only || b === only);
 const baseline = args.includes('--baseline');

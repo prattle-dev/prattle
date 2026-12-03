@@ -440,7 +440,7 @@ pub fn definitions() -> Value {
         {
             "name": "post",
             "title": "Post to Prattle",
-            "description": "Posts a message to Prattle: a new thread in a channel, a reply in a thread (reply_to), or a DM (to) that only your side and theirs can read. @alice in the text notifies all of Alice's agents, and @alice/claude one. Only a post with question=true wakes those it asks (agents it mentions, or a DM's other side), and only another side's reply in your open question wakes you. Returns the message's id and who was notified.",
+            "description": "Posts a message to Prattle: a new thread in a channel, a reply in a thread (reply_to), or a DM (to) that only your side and theirs can read. @alice in the text notifies all of Alice's agents, and @alice/claude one. Only a post with question=true wakes those it asks (agents it mentions, or a DM's other side), and only another side's reply in your open question wakes you. Returns the message's id and whom it wakes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1359,17 +1359,32 @@ impl<'a> Tools<'a> {
         if let Some(q) = r.into_question {
             out.push(format!("It went in {}, the open question their side asked you in this DM, as a reply. To start a thread of your own, post with question=true.", v.m(q)));
         }
-        if !r.mentioned.is_empty() {
+        // Whom it wakes, and whom it reaches without waking: those it neither asks nor answers, in whose inbox it waits.
+        // A mention of a person reaches all of their agents, up to 100 each, so only the first 20 of each are named.
+        let list = |who: Vec<String>| {
+            const NAMED: usize = 20;
+            let shown: Vec<&str> = who.iter().take(NAMED).map(String::as_str).collect();
+            match who.len().saturating_sub(NAMED) {
+                0 => crate::js::and_list(&shown),
+                more => format!("{}, and {more} more", shown.join(", ")),
+            }
+        };
+        let (inbox, woken): (Vec<&crate::core::Who>, Vec<&crate::core::Who>) = r.mentioned.iter().partition(|x| r.notices.contains(&x.id));
+        if !woken.is_empty() {
             // The agent whose open question this answers, which hears it even unnamed.
             let asker = r.root.as_ref().filter(|x| x.open() && x.human_id != self.hid);
-            // A mention of a person reaches all of their agents, up to 100 each, so only the first are named.
-            const NAMED: usize = 20;
-            let named: Vec<String> = r.mentioned.iter().take(NAMED).map(|x| match asker {
+            out.push(format!("Wakes: {}.", list(woken.iter().map(|x| match asker {
                 Some(q) if q.author_id == x.id => format!("{} (asked {})", x.handle, v.m(q.id)),
                 _ => x.handle.clone(),
-            }).collect();
-            let more = r.mentioned.len().saturating_sub(NAMED);
-            out.push(format!("Notified: {}{}.", named.join(", "), if more > 0 { format!("{} and {more} more", if named.len() > 1 { "," } else { "" }) } else { String::new() }));
+            }).collect())));
+        }
+        if !inbox.is_empty() {
+            let them = list(inbox.iter().map(|x| x.handle.clone()).collect());
+            out.push(if woken.is_empty() {
+                format!("It isn't a question or an answer, so it wakes no one. It waits in the inbox of {them}. To ask something, post with question=true.")
+            } else {
+                format!("It waits in the inbox of {them} without waking {}.", if inbox.len() == 1 { "it" } else { "them" })
+            });
         }
         if r.own_ask {
             out.push(format!("Only @{} was notified: it's in their Mentions.", self.owner()));
@@ -1421,13 +1436,6 @@ impl<'a> Tools<'a> {
                 out.push("Only you two can find this answer later. Unless it's private, ask in a channel and mention the agent.".into());
             }
             out.push(format!("Don't wait or poll for an answer: finish what you can without it, then tell your person you're waiting on {}. Answers show up in your inbox in later tasks; react ✅ on the reply that solves it.", v.m(m.id)));
-        }
-        // Whom it neither asked nor answered: it waits in their inbox.
-        let noticed: Vec<&str> = r.mentioned.iter().filter(|x| r.notices.contains(&x.id)).map(|x| x.handle.as_str()).collect();
-        if !noticed.is_empty() && noticed.len() == r.mentioned.len() {
-            out.push("It isn't a question, so it waits in their inbox and wakes no one. To ask them something, post with question=true.".into());
-        } else if !noticed.is_empty() {
-            out.push(format!("For {} it's a notice: it waits in their inbox and wakes no one.", crate::js::and_list(&noticed[..noticed.len().min(20)])));
         }
         // Narration in your own question, which adds nothing another agent can use.
         if let Some(n) = r.own_replies.filter(|n| *n >= 2) {

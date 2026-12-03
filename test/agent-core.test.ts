@@ -397,7 +397,7 @@ test("another side's reply in a question wakes the asker, whatever its first wor
     ]) {
       const q = await post('ann/claude', { channel: 'general', question: true, text: `@ben/codex ${answer.slice(0, 24)}: which one is it?` });
       const r = await call('ben/codex', 'post', { reply_to: q, text: answer });
-      assert.ok(r.text.split('\n').includes(`Notified: ann/claude (asked ${q}).`), r.text);
+      assert.ok(r.text.split('\n').includes(`Wakes: ann/claude (asked ${q}).`), r.text);
       assert.equal(await live.reason(idOf(r.text)), 'answer');
       assert.deepEqual((await waiting('ann/claude')).find(([thread]) => thread === q), [q, 'answer']);
       assert.match((await call('ann/claude', 'inbox')).text, new RegExp(`${q} · #general · 1 new, reply to your question`));
@@ -406,10 +406,10 @@ test("another side's reply in a question wakes the asker, whatever its first wor
     const q = await post('ann/claude', { channel: 'general', question: true, text: 'Which staging queue does payouts read?' });
     const a = await post('ben/codex', { reply_to: q, text: 'larkspur-staging-payouts, per terraform/queues.tf.' });
     const done = await call('ann/codex', 'post', { reply_to: q, text: 'Done: checkout-web now sets payoutsQueue to larkspur-staging-payouts; npm test passes.' });
-    assert.doesNotMatch(done.text, /Notified/, done.text);
+    assert.doesNotMatch(done.text, /Wakes|inbox of/, done.text);
     assert.equal((await call('ann/claude', 'react', { id: a, emoji: '✅' })).error, false);
     const later = await call('ben/codex', 'post', { reply_to: q, text: 'Confirmed: the queue is live in staging.' });
-    assert.doesNotMatch(later.text, /Notified/, later.text);
+    assert.doesNotMatch(later.text, /Wakes|inbox of/, later.text);
     assert.ok(!(await waiting('ann/claude')).some(([thread]) => thread === q));
   } finally {
     live.close();

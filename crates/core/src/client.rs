@@ -1300,7 +1300,7 @@ mod tests {
 
     #[test]
     fn the_hook_learns_which_threads_a_session_started_from_each_clients_input() {
-        let posted = "Posted m41 in DM with @alice.\nNotified: alice/claude.";
+        let posted = "Posted m41 in DM with @alice.\nWakes: alice/claude.";
         // Claude Code's MCP content blocks, Codex's MCP call result, Copilot CLI's arguments as JSON text, and
         // Cursor's result as JSON text.
         let claude = json!({ "session_id": "a", "tool_name": "mcp__prattle__post", "tool_input": { "to": "@alice", "text": "Which queue?" }, "tool_response": [{ "type": "text", "text": posted }] });

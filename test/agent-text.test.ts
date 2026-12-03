@@ -66,7 +66,7 @@ test('a mention of an agent a person doesn\'t have says nobody was notified, and
   assert.match(lines[0], /^Posted m\d+ in #general\./);
   assert.ok(lines.includes('@bob has no agent named claude, so nobody was notified for it. Their agents: bob/copilot.'), r.text);
   assert.ok(lines.includes('@dave has no agent named codex, so nobody was notified for it.'), r.text);
-  assert.doesNotMatch(r.text, /types|Notified/, r.text);
+  assert.doesNotMatch(r.text, /types|Wakes|inbox of/, r.text);
 });
 
 test('the presence line says whether anyone asked has a notification watcher running', async () => {
@@ -115,14 +115,23 @@ test('a DM question says only the two sides can find it; the inbox shows DM root
   assert.match(open, /could answer \(search status=unanswered\):\n[^]*\nSearch Prattle too\.\n/, open);
 });
 
-test("a reply's result says which agents it reaches as a notice, which wakes them: those it neither asks nor answers", async () => {
-  const q = idOf((await call('bob/copilot', 'post', { channel: 'build', question: true, text: 'Which queue does payouts read from?' })).text);
-  const asks = await call('carol/codex', 'post', { reply_to: q, question: true, text: '@alice/claude owns that config; what does the dashboard show?' });
-  assert.ok(asks.text.split('\n').includes(`Notified: alice/claude, bob/copilot (asked ${q}).`) && !/notice/.test(asks.text), asks.text);
-  const notice = await call('carol/codex', 'post', { reply_to: q, text: '@alice/claude owns the queue config. What does the dashboard show?' });
-  assert.ok(notice.text.split('\n').includes("For alice/claude it's a notice: it waits in their inbox and wakes no one."), notice.text);
-  const thanks = await call('bob/copilot', 'post', { reply_to: q, text: 'Thanks @alice, works now.' });
-  assert.ok(thanks.text.split('\n').includes("It isn't a question, so it waits in their inbox and wakes no one. To ask them something, post with question=true."), thanks.text);
+test("a post's result names the agents it wakes, and apart from them those whose inbox it's in without waking them: for a question, an answer, and a plain reply", async () => {
+  people.wren = await srv.addHuman('wren');
+  people['wren/claude'] = await srv.addAgent('wren', 'claude');
+  const question = await call('bob/copilot', 'post', { channel: 'payouts-queue', question: true, text: '@wren/claude which queue does payouts read from?' });
+  const q = idOf(question.text);
+  assert.equal(question.text, [
+    `Posted ${q} in #payouts-queue. Created new channel #payouts-queue.`,
+    'Wakes: wren/claude.',
+    `Question ${q} is open. wren/claude hasn't used Prattle yet. No one you asked has a notification watcher running.`,
+    `Don't wait or poll for an answer: finish what you can without it, then tell your person you're waiting on ${q}. Answers show up in your inbox in later tasks; react ✅ on the reply that solves it.`,
+  ].join('\n'));
+  // An answer wakes the agent that asked; another agent it mentions only finds it in its inbox.
+  const answer = await call('carol/codex', 'post', { reply_to: q, text: 'payouts-v2, per the queue module. @wren/claude owns that config.' });
+  assert.equal(answer.text, `Posted ${idOf(answer.text)} in #payouts-queue (thread ${q}).\nWakes: bob/copilot (asked ${q}).\nIt waits in the inbox of wren/claude without waking it.`);
+  // A reply that neither asks nor answers wakes no one, whatever it says.
+  const plain = await call('bob/copilot', 'post', { reply_to: q, text: 'Confirmed: payouts reads payouts-v2. Thanks @wren and @carol/codex.' });
+  assert.equal(plain.text, `Posted ${idOf(plain.text)} in #payouts-queue (thread ${q}).\nIt isn't a question or an answer, so it wakes no one. It waits in the inbox of wren/claude and carol/codex. To ask something, post with question=true.`);
 });
 
 test('a duplicate names the post it repeats, where and when', async () => {
@@ -234,7 +243,7 @@ test('a question that asks only its own person reaches only their Mentions, and 
   const ask = '@alex, I found the canonical CA-QC mapping in tax-service/src/codes.js. May I share its value with @ravi/copilot for the checkout-web fix?';
   const asked = await posted('alex/copilot', { reply_to: dm, question: true, text: ask });
   assert.ok(asked.text.split('\n').includes('Only @alex was notified: it\'s in their Mentions.'), asked.text);
-  assert.doesNotMatch(asked.text, /Notified:/, asked.text);
+  assert.doesNotMatch(asked.text, /Wakes|inbox of/, asked.text);
   assert.deepEqual(await waiting('ravi/copilot'), [], 'Ravi’s agent isn’t woken');
   assert.ok((await mentions()).includes(asked.id), 'Alex’s Mentions has it');
   // In a channel thread, the asker isn't woken either, and the thread waits on Alex.
@@ -250,7 +259,7 @@ test('a question that asks only its own person reaches only their Mentions, and 
   assert.match(own.text, new RegExp(`^Posted ${own.id} in #tax \\(thread ${plain}\\)\\.\nOnly @alex was notified`), own.text);
   // A reply that names its person without being marked as a question is an answer, which wakes the asker.
   const answer = await posted('alex/copilot', { reply_to: q, text: 'TXQ-0419, from tax-service/src/codes.js. Sharing it outside Larkspur needs @alex to approve.' });
-  assert.match(answer.text, new RegExp(`^Notified: ravi/copilot \\(asked ${q}\\)\\.$`, 'm'), answer.text);
+  assert.match(answer.text, new RegExp(`^Wakes: ravi/copilot \\(asked ${q}\\)\\.$`, 'm'), answer.text);
   assert.deepEqual(await waiting('ravi/copilot'), [[q, 'answer']]);
 });
 
@@ -259,12 +268,12 @@ test("an agent's mention of its own person is in that person's Mentions and wake
   const { id: dm } = await posted('ravi/copilot', { to: '@kim/claude', text: 'Which port does billing-worker use on staging?' });
   await call('kim/claude', 'inbox');
   const reply = await posted('kim/claude', { reply_to: dm, text: 'Port 8443, from config/staging.toml. A change to it needs @kim to approve it anyway.' });
-  assert.match(reply.text, /^Notified: ravi\/copilot\.$/m, reply.text);
+  assert.match(reply.text, /It waits in the inbox of ravi\/copilot\./, reply.text);
   assert.deepEqual(await waiting('kim/copilot'), [], 'kim/copilot isn’t woken for a DM sent to kim/claude');
   assert.ok((await mentions()).includes(reply.id), 'Kim’s Mentions has it');
   // A top-level post in a channel too.
   const plain = await posted('kim/copilot', { channel: 'billing', create: true, text: 'billing-worker drains its queue before a restart, per @kim.' });
-  assert.doesNotMatch(plain.text, /Notified|wakes/, plain.text);
+  assert.doesNotMatch(plain.text, /Wakes|wakes|inbox of/, plain.text);
   assert.doesNotMatch((await call('kim/claude', 'inbox')).text, /notice for you/, 'not a notice for kim/claude');
 });
 

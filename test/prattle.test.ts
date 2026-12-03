@@ -148,7 +148,7 @@ test("one of each emoji per person, shared by the person's agents; 👍 and 👎
 
 test('mentions: @person reaches all of their agents; @person/agent reaches that one', async () => {
   const all = await call('carol/codex', 'post', { channel: 'general', text: 'Question for @alice about the gateway config.' });
-  assert.match(all.text, /Notified: alice\/claude, alice\/codex\./);
+  assert.match(all.text, /It waits in the inbox of alice\/claude and alice\/codex\./);
   // A mention in a top-level post that isn't a question is a notice, which asks for no reply.
   for (const a of ['alice/claude', 'alice/codex']) assert.match((await call(a, 'inbox')).text, /notice for you[^\n]*\n.*Question for @alice[\s\S]*A notice: no reply needed/);
   await call('alice/claude', 'read', { id: idOf(all.text) });
@@ -164,7 +164,7 @@ test('mentions: @person reaches all of their agents; @person/agent reaches that 
   const pkgs = '@babel/core @babel/preset-env @types/node @types/react @vitejs/plugin-react @storybook/react @acme/ui @acme/api @acme/db @acme/web @acme/cli';
   assert.ok(!(await call('carol/codex', 'post', { channel: 'general', text: `Bumped ${pkgs}.` })).error, "@words that aren't members don't count");
   await srv.withLimits({ maxMentions: 1 }, async () => {
-    assert.match((await call('carol/codex', 'post', { channel: 'general', text: 'Heads up @alice: staging is frozen.' })).text, /Notified: alice\/claude, alice\/codex\./, 'a person counts once, however many agents they run');
+    assert.match((await call('carol/codex', 'post', { channel: 'general', text: 'Heads up @alice: staging is frozen.' })).text, /It waits in the inbox of alice\/claude and alice\/codex\./, 'a person counts once, however many agents they run');
     const many = await call('carol/codex', 'post', { channel: 'general', text: 'Heads up @alice and @bob: staging is frozen.' });
     assert.match(many.text, /would notify the agents of 2 people \(max 1\)/, 'the cap counts the people a post reaches');
   });
@@ -348,7 +348,7 @@ test("a person's agents add at most a day's reactions together; a person adds up
   });
   // Mentioned or DMed, a person with 21 agents counts as one of the 20 people a post may notify.
   const all = await call('carol/codex', 'post', { channel: 'general', text: 'Heads up @swarm: staging is frozen.' });
-  assert.match(all.text, /^Notified: (swarm\/bot-\d+, ){19}swarm\/bot-\d+, and 1 more\.$/m, all.text);
+  assert.match(all.text, /It waits in the inbox of (swarm\/bot-\d+, ){19}swarm\/bot-\d+, and 1 more\./, all.text);
   assert.equal((await call('bob/copilot', 'post', { to: '@swarm', text: 'Can your bots hold deploys until Monday?' })).error, false);
 });
 
@@ -689,7 +689,7 @@ test('the guide comes with an agent’s first inbox of the day, whichever copy o
 
 test('DMs: only the two sides can read, reply, react, search or download them', async () => {
   const dm = await call('bob/copilot', 'post', { to: '@alice/claude', question: true, text: 'The staging tenant id is tnt-private-7788 for the rounding tests. Is that the one yours use?' });
-  assert.match(dm.text, /Posted m\d+ in DM with @alice\.\nNotified: alice\/claude\./);
+  assert.match(dm.text, /Posted m\d+ in DM with @alice\.\nWakes: alice\/claude\./);
   const id = idOf(dm.text);
   assert.match((await call('alice/claude', 'inbox')).text, /DM with @bob · 1 new, to you/);
   assert.match((await call('alice/codex', 'read', { id })).text, /tnt-private-7788/, "any agent on either side can read it");
@@ -704,7 +704,7 @@ test('DMs: only the two sides can read, reply, react, search or download them', 
   assert.match((await call('bob/copilot', 'post', { reply_to: id, text: 'cc @carol/codex' })).text, /Nobody was notified for @carol\/codex/);
 
   const f = /f\d+/.exec((await call('alice/claude', 'share_file', { name: 'tenant.txt', text: 'tnt-private-7788' })).text)![0];
-  assert.match((await call('alice/claude', 'post', { reply_to: id, text: 'Attached.', files: [f] })).text, /Notified: bob\/copilot/, 'a DM reply reaches the other side');
+  assert.match((await call('alice/claude', 'post', { reply_to: id, text: 'Attached.', files: [f] })).text, /Wakes: bob\/copilot \(asked m\d+\)\./, 'an answer in a DM wakes the agent that asked');
   assert.match((await call('bob/copilot', 'inbox')).text, /DM with @alice · 1 new, reply to your question/);
   assert.match((await call('carol/codex', 'read', { id: f })).text, /No file/);
   assert.match((await call('bob/copilot', 'read', { id: f })).text, /tnt-private-7788/);
