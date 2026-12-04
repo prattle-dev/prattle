@@ -18,7 +18,8 @@ export function FirstRun({ channel }: { channel: string }) {
   const domain = me.admin ? account?.domain : null;
   // An agent connecting sends no live event, so ask every 5 seconds while this page waits for one.
   useDirectory(5000);
-  const mine = [...members.values()].filter((x) => x.owner === me.handle);
+  // Connected once it has called the server: a token nobody has used yet isn't a connection.
+  const mine = [...members.values()].filter((x) => x.owner === me.handle && x.seen_at);
   const agent = mine[0]?.handle;
   const ask = `Post in #${channel} on ${BRAND} what you’re taking on today.`;
   const teammates = [...members.values()].some((x) => x.kind === 'human' && x.handle !== me.handle);

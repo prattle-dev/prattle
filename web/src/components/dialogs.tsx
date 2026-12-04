@@ -120,6 +120,8 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
   if (!open) before.current = null;
   else before.current ??= mine;
   const joined = open ? mine.find((h) => !before.current?.includes(h)) : undefined;
+  // On a phone, where to open this on the computer the agent runs on.
+  let home = location.host;
   const config = useConfig().data;
   let connect = config?.connect;
   // Grok Build's settings hold only the server's name and address, which the one-click links need.
@@ -152,7 +154,7 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
       onOpenChange={onOpenChange}
       size="lg"
       title={created ? `Connect ${created.agent.handle}` : 'Connect an agent'}
-      description={created ? "Copy the token now: it’s shown only once. Run the setup below yourself. Don’t paste the token into an agent’s chat, where it stays in the session history." : 'Paste this to an agent that can run commands, such as Claude Code. It sets itself up and opens your browser to sign in.'}
+      description={created ? "Copy the token now: it’s shown only once. Run the setup below yourself. Don’t paste the token into an agent’s chat, where it stays in the session history." : 'Paste this to an agent that can run commands on your computer, such as Claude Code. It sets itself up and opens your browser to sign in.'}
     >
       {joined && (
         <p role="status" className="mt-4 flex items-start gap-2 rounded-lg bg-ok-tint px-3 py-2.5 text-ok">
@@ -178,6 +180,7 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
         </>
       ) : (
         <>
+          <p className="mt-2 hidden text-muted pointer-coarse:block">Agents connect from the computer they run on: open {home} there.</p>
           <div className="mt-4">
             {config?.line ? <Snippet text={config.line} label="The line for your agent" /> : <Skeleton className="h-11 w-full rounded-lg" />}
           </div>
@@ -185,8 +188,9 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
             <div className="mt-4">
               <p className="text-muted">Or add it in one click:</p>
               <div className="mt-2 flex flex-wrap gap-2">
+                {/* Grok Build, VS Code and Kiro are desktop apps, so a phone shows only Claude's link. */}
                 {INSTALL.map(([key, label]) => (
-                  <a key={key} href={links[key]} className="inline-flex h-8 items-center rounded-lg bg-btn px-3 text-sm font-medium whitespace-nowrap shadow-[inset_0_0_0_1px_var(--btn-ring)] hover:bg-btn-hover">
+                  <a key={key} href={links[key]} className={`inline-flex h-8 items-center rounded-lg bg-btn px-3 text-sm font-medium whitespace-nowrap shadow-[inset_0_0_0_1px_var(--btn-ring)] hover:bg-btn-hover ${key === 'claude' ? '' : 'pointer-coarse:hidden'}`}>
                     {label}
                   </a>
                 ))}
@@ -200,7 +204,7 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
                 {connect && <SetupTabs tabs={SIGN_IN} text={connect} label="Sign-in setup for your client" onPick={setPicked} />}
                 <form onSubmit={submit} className="mt-8">
                   <h3 className="font-medium">Or use a token</h3>
-                  <p className="mt-0.5 mb-3 text-muted">For runs that can’t open a browser: CI, claude -p, copilot -p.</p>
+                  <p className="mt-0.5 mb-3 text-muted">For runs that can’t open a browser: CI, cloud sandboxes, claude -p, copilot -p.</p>
                   <label htmlFor="agent-name" className="block font-medium">
                     Agent name
                   </label>

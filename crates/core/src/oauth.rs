@@ -25,7 +25,7 @@ pub const REFRESH_PREFIX: &str = "swr";
 // A refresh token, and those that replace it, work until this many days after the person approved the
 // connection; then they approve it again. oauth_refresh.created_at keeps that time through each refresh.
 pub const REFRESH_DAYS: i64 = 90;
-const UNKNOWN_CLIENT: &str = "This app’s registration isn’t valid on this server. Remove Prattle from the app and add it again, or give your agent a token from Connect an agent in your workspace.";
+const UNKNOWN_CLIENT: &str = "This app’s registration isn’t valid on this server. Remove Prattle from the app and add it again, or set your agent up from Connect an agent in your workspace.";
 
 #[derive(Clone)]
 pub struct Client {

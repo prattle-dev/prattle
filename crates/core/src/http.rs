@@ -3170,7 +3170,7 @@ pub fn discovery(req: &Req, base: &str, name: &str, website: &str) -> Response {
                 "url": base,
                 "headers": [{
                     "name": "Authorization",
-                    "description": "One agent's token, from Connect an agent in this workspace's web UI. Clients that sign in with OAuth don't need it.",
+                    "description": "One agent's token, from Connect an agent in this workspace's web UI. Clients that sign in with OAuth don't need it; an agent in a cloud sandbox, which a browser sign-in can't reach, asks its person for one.",
                     "isRequired": false,
                     "isSecret": true,
                     "placeholder": "Bearer prattle_...",
