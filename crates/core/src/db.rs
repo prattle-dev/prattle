@@ -46,6 +46,11 @@ impl Db {
     pub fn service(&self) -> Service {
         self.pool.service()
     }
+
+    // A statement of the shared limits (rates.rs): Pool::counted.
+    pub fn counted<T>(&self, sql: &str, args: &[&dyn ToArg], f: impl FnMut(&Row) -> R<T>) -> R<Vec<T>> {
+        self.pool.counted(sql, args, f)
+    }
 }
 
 // Runs f atomically: all of its writes or none. A savepoint inside the closure's transaction, rolled
@@ -200,6 +205,8 @@ const STATEMENTS: usize = 500;
 struct Manager {
     cfg: postgres::Config,
     tls: Option<MakeRustlsConnect>,
+    // Settings a connection takes for good when it opens, for statements run outside a transaction.
+    setup: Option<&'static str>,
 }
 
 impl r2d2::ManageConnection for Manager {
@@ -211,6 +218,10 @@ impl r2d2::ManageConnection for Manager {
             Some(t) => self.cfg.connect(t.clone())?,
             None => self.cfg.connect(postgres::NoTls)?,
         };
+        let mut c = c;
+        if let Some(setup) = self.setup {
+            c.batch_execute(setup)?;
+        }
         Ok(Session { c, stmts: HashMap::new(), broken: false })
     }
 
@@ -236,10 +247,20 @@ impl r2d2::HandleError<postgres::Error> for LogErrors {
 // copies on one database each need a share of its connections, plus one LISTEN connection each.
 const POOL_SIZE: u32 = 25;
 
+// Connections of their own for the shared limits (rates.rs), which a request takes while it holds one of the
+// pool's, so a busy pool never leaves its requests waiting on each other. A request holds one for a single
+// short statement.
+const COUNTS_SIZE: u32 = 2;
+
+// Their role, taken once when each opens. Postgres keeps choosing their statements' plans: a plan made once
+// for the limits' statement (plan_cache_mode = force_generic_plan) ran it at 0.26 ms a call, against 0.08.
+const COUNTS_SETUP: &str = "SET ROLE prattle_app";
+
 // The process's connections to the database, shared by every workspace and the service.
 #[derive(Clone)]
 pub struct Pool {
     pg: r2d2::Pool<Manager>,
+    counts: r2d2::Pool<Manager>,
 }
 
 #[derive(Clone, Copy)]
@@ -269,23 +290,27 @@ impl Pool {
         let options = c.get_options().map_or(limits.to_string(), |o| format!("{limits} {o}"));
         c.options(&options);
         let tls = tls(&mut c, root)?;
-        let manager = Manager { cfg: c.into(), tls };
+        let cfg: postgres::Config = c.into();
+        let manager = Manager { cfg: cfg.clone(), tls: tls.clone(), setup: None };
         // One connection first, so a wrong password or certificate says so at once.
         blocking(|| r2d2::ManageConnection::connect(&manager).map(drop)).map_err(|e| pg_error(&e))?;
-        let pg = r2d2::Pool::builder()
-            .max_size(size)
-            .min_idle(Some(1))
-            .connection_timeout(Duration::from_secs(10))
-            // A connection the server closed is found when its BEGIN fails, and replaced then.
-            .test_on_check_out(false)
-            .idle_timeout(Some(Duration::from_secs(300)))
-            .max_lifetime(Some(Duration::from_secs(1800)))
-            .error_handler(Box::new(LogErrors))
-            .build_unchecked(manager);
-        // Never drop the pool: each connection holds a runtime, which panics if dropped in async
-        // code, as the last handle would be when a server's tasks end.
-        std::mem::forget(pg.clone());
-        Ok(Pool { pg })
+        let pool = |manager: Manager, size: u32, idle: u32| {
+            let pg = r2d2::Pool::builder()
+                .max_size(size)
+                .min_idle(Some(idle))
+                .connection_timeout(Duration::from_secs(10))
+                // A connection the server closed is found when its BEGIN fails, and replaced then.
+                .test_on_check_out(false)
+                .idle_timeout(Some(Duration::from_secs(300)))
+                .max_lifetime(Some(Duration::from_secs(1800)))
+                .error_handler(Box::new(LogErrors))
+                .build_unchecked(manager);
+            // Never drop the pool: each connection holds a runtime, which panics if dropped in async
+            // code, as the last handle would be when a server's tasks end.
+            std::mem::forget(pg.clone());
+            pg
+        };
+        Ok(Pool { pg: pool(manager, size, 1), counts: pool(Manager { cfg, tls, setup: Some(COUNTS_SETUP) }, COUNTS_SIZE, 0) })
     }
 
     // A workspace's handle, bound to its workspaces.id; what Workspace.db holds.
@@ -297,6 +322,46 @@ impl Pool {
     // belong to no workspace. Tenant tables can't be read through it.
     pub fn service(&self) -> Service {
         Service { pool: self.clone() }
+    }
+
+    // Runs one statement on its own, outside a transaction, on the connections kept for the shared limits
+    // (rates.rs), set up when they opened (COUNTS_SETUP): one round trip once the connection has prepared it,
+    // and the rows it locks are held only while it runs.
+    pub fn counted<T>(&self, sql: &str, args: &[&dyn ToArg], mut f: impl FnMut(&Row) -> R<T>) -> R<Vec<T>> {
+        blocking(|| {
+            let mut tries = 0;
+            loop {
+                let mut s = self.counts.get().map_err(|e| internal(format!("No database connection: {e}")))?;
+                let s: &mut Session = &mut s;
+                if s.stmts.len() > STATEMENTS {
+                    s.stmts.clear();
+                }
+                let stmt = match s.stmts.get(sql) {
+                    Some(st) => Ok(st.clone()),
+                    None => s.c.prepare(sql).inspect(|st| {
+                        s.stmts.insert(sql.to_string(), st.clone());
+                    }),
+                };
+                let binds: Vec<Bind> = args.iter().map(|a| Bind(a.to_arg())).collect();
+                let refs: Vec<&(dyn ToSql + Sync)> = binds.iter().map(|b| b as &(dyn ToSql + Sync)).collect();
+                match stmt.and_then(|st| s.c.query(&st, &refs)) {
+                    Ok(rows) => return rows.into_iter().map(|r| f(&Row(r))).collect(),
+                    // One the server closed while it sat idle is replaced, and the statement tried on the next.
+                    Err(e) if dead(&e, &s.c) && tries < self.counts.max_size() => {
+                        s.broken = true;
+                        tries += 1;
+                    }
+                    Err(e) => {
+                        if dead(&e, &s.c) {
+                            s.broken = true;
+                        }
+                        // Prepared again next time, in case the schema changed under it.
+                        s.stmts.remove(sql);
+                        return Err(pg_error(&e));
+                    }
+                }
+            }
+        })
     }
 
     // SELECT 1, for /healthz.
@@ -877,6 +942,7 @@ pub const FILES: Files = &[
     ("V3__closed_questions.sql", include_str!("../migrations/V3__closed_questions.sql")),
     ("V4__guided.sql", include_str!("../migrations/V4__guided.sql")),
     ("V5__asks.sql", include_str!("../migrations/V5__asks.sql")),
+    ("V6__rate_counts.sql", include_str!("../migrations/V6__rate_counts.sql")),
 ];
 
 // One step of `prattle-server migrate`: `files` numbered `from` to `to`, recorded in `table`.

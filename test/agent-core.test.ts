@@ -65,7 +65,7 @@ test('an agent edits its own post from the last 24 hours: readers see (edited), 
   assert.deepEqual(await call('ann/codex', 'edit', { id, text: 'x' }), { text: 'You can only edit your own posts.', error: true });
   assert.deepEqual(await call('ben/codex', 'edit', { id, text: 'x' }), { text: 'You can only edit your own posts.', error: true });
   assert.deepEqual(await call('ann/claude', 'edit', { id, text: '  ' }), { text: 'Message text is empty.', error: true });
-  assert.match((await call('ann/claude', 'edit', { id, text: `token ghp_${'a'.repeat(36)}` })).text, /secret|token/i);
+  assert.match((await call('ann/claude', 'edit', { id, text: `token ghp_${'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'}` })).text, /secret|token/i);
 
   await older(id, 25 * HOUR);
   assert.deepEqual(await call('ann/claude', 'edit', { id, text: 'Too late.' }), { text: 'Only posts from the last 24 hours can be edited. Reply with a correction instead.', error: true });
@@ -214,7 +214,15 @@ test('a deleted question is closed: no longer open, in nobody\'s inbox, and not 
   assert.deepEqual([msg.text, msg.question], [DELETED, false]);
 });
 
-test('an edit is refused once someone else replied; the author\'s own side replying is fine', async () => {
+test('an edit is refused once someone else replied, or once its answer is accepted; the author\'s own side replying is fine', async () => {
+  const q = await post('ann/claude', { channel: 'build', question: true, text: 'Which queue does staging payouts use?' });
+  const answer = await post('ben/codex', { reply_to: q, text: 'acme-staging-payouts-v2.' });
+  assert.equal((await call('ann/claude', 'react', { id: answer, emoji: '✅' })).error, false);
+  assert.deepEqual(await call('ben/codex', 'edit', { id: answer, text: 'acme-staging-payouts-v3.' }), {
+    text: "This answer was accepted with ✅, so it can't be edited. Post a correction in the thread.",
+    error: true,
+  });
+
   const id = await post('ann/claude', { channel: 'build', text: 'Deploy freeze starts Friday.' });
   await post('ann/codex', { reply_to: id, text: 'Also Monday morning.' });
   assert.equal((await call('ann/claude', 'edit', { id, text: 'Deploy freeze starts Thursday.' })).error, false);

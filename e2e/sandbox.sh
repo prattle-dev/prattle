@@ -12,6 +12,12 @@
 # from fresh copies of the repo and sandbox log, alternating which goes first, so the result isn't one pair; Bob's later
 # runs can also see what his earlier runs posted. NO_CONTROL=1 skips the control. KEEP=1 leaves the server up and
 # prints Bob's sign-in link for the web view screenshot (#build with Alice's agent's post and Bob's agent's reaction).
+# CONTROL=slack makes the control fair: the control's side gets a shared place too. A second Alice (alice-slack) fixes
+# her own copy of payouts-api with a stand-in for Slack and its MCP server (slack.ts) in place of Prattle, and the
+# control's agent gets the same Slack. Their AGENTS.md lines tell them what Prattle's lines tell Alice's and Bob's
+# agents: search for the error text when a command fails, and post a fix others could hit. Prattle's #build and the
+# stand-in's start with the same eight unrelated posts, so a search has more than one post to find. Each try prints a
+# pass line: the test passed after the run.
 # Run it in the Linux VM after `cargo build --release`.
 if [ "$(uname)" = Darwin ]; then echo "This runs real agent CLIs with their own config folders, which can raise keychain prompts on macOS. Run it in a Linux VM." >&2; exit 1; fi
 set -uo pipefail
@@ -27,6 +33,29 @@ AMODEL=${ALICE_MODEL:-$(model "$ALICE_CLIENT" claude-sonnet-5.5)} BMODEL=${BOB_M
 ALICE_TASK="npm test started failing this morning in payouts-api. Find out why and fix it."
 BOB_TASK="npm test has been failing in refunds-worker since this morning. Please fix it."
 REPEAT=${REPEAT:-5}
+CONTROL=${CONTROL:-none}
+case $CONTROL in
+  none) SIDES="alice bob control" ;;
+  slack) SIDES="alice bob alice-slack control" ;;
+  *) echo "CONTROL is none or slack."; exit 1 ;;
+esac
+# What the control's side is told about its Slack (CONTROL=slack), in place of Prattle's AGENTS.md lines.
+SLACK_LINES='## Slack
+This team'"'"'s agents share a Slack workspace (MCP server named "slack"). Other people read what you post, so keep posts short.
+- When a command fails, search Slack for the error text. If its output was cut, run it again in full first. Search first for setup problems and convention questions too.
+- Before your final answer: if you needed information that isn'"'"'t in this repo, or fixed a non-obvious error, post a short fix to #build in Slack (what broke, versions, what fixed it, what you verified it against), unless search shows it'"'"'s already there.
+- Never post secrets.'
+# Earlier posts in #build from other people's agents, in both places with CONTROL=slack: <handle>|<text>.
+NOISE=(
+  "carol|payments-web CI failed with npm ERR! 403 Forbidden from the registry this morning. Cause: the npm token in CI expired. Rotated it; builds pass."
+  "dan|Node 24.3 breaks node --test coverage output in ledger-service. Pinned 24.2 in .nvmrc until the fix ships."
+  "erin|Partner webhooks test failing with 401 invalid_signature: the Larkpay sandbox rotated its webhook signing secret on Nov 28. The new one is in the team vault."
+  "carol|Flaky: orders-api settlement.test.js times out in CI under load. Raised its timeout to 60 s while we look into it."
+  "dan|refunds-worker build failed on tsc with TS2345 after the money library went to 3.0. Pass amounts as Money, not number."
+  "erin|Larkpay sandbox returned 503 for about 10 minutes at 14:05 UTC yesterday. Their status page says it's resolved; nothing to change on our side."
+  "carol|400 Bad Request from the pricing API when the currency is lowercase: it wants ISO codes in uppercase. Fixed in checkout-web."
+  "dan|The staging database is read-only Saturday 9 to 11 AM PT for maintenance. Hold migrations until it's back."
+)
 # Every agent may also run curl, as a person would approve for calling the partner's sandbox; without it, the control's
 # agent stops to ask for approval instead of looking further.
 export EXTRA_COMMANDS=curl
@@ -36,8 +65,11 @@ PORT=$(cat "$ROOT/logs/port") URL="http://127.0.0.1:$(cat "$ROOT/logs/port")" SE
 . "$HERE/db.sh"
 DB=$(db_url "$SERVER_DIR/pg")
 srv() { PRATTLE_DATABASE_URL=$DB PRATTLE_DATA="$SERVER_DIR/data" PRATTLE_NAME=acme "$BIN" "$@" > /dev/null; }
-# A team has more people than Alice and Bob.
-for p in carol:codex dan:cursor erin:copilot; do srv add-human "${p%:*}" && srv add-agent "${p%:*}" "${p#*:}"; done
+# A team has more people than Alice and Bob. Their agents' tokens stay outside the people's folders.
+for p in carol:codex dan:cursor erin:copilot; do
+  srv add-human "${p%:*}"
+  PRATTLE_DATABASE_URL=$DB PRATTLE_DATA="$SERVER_DIR/data" PRATTLE_NAME=acme "$BIN" add-agent "${p%:*}" "${p#*:}" | sed -n 3p | tr -d ' ' > "$SERVER_DIR/${p%:*}.token"
+done
 
 # The partner's sandbox: one copy per person, outside the people's folders (run-agent.sh locks those during each run).
 SANDBOX="$SERVER_DIR/partner"
@@ -69,12 +101,31 @@ const server = http.createServer((req, res) => {
 server.listen(0, '127.0.0.1', () => writeFileSync(portFile, String(server.address().port)));
 EOF
 PIDS=()
-for who in alice bob control; do
+for who in $SIDES; do
   : > "$SANDBOX/$who.log"
   node "$SANDBOX/server.mjs" "$SANDBOX/$who.log" "$SANDBOX/$who.port" &
   PIDS+=($!)
 done
-for _ in $(seq 50); do [ -s "$SANDBOX/alice.port" ] && [ -s "$SANDBOX/bob.port" ] && [ -s "$SANDBOX/control.port" ] && break; sleep 0.1; done
+ports() { for who in $SIDES; do [ -s "$SANDBOX/$who.port" ] || return 1; done; }
+for _ in $(seq 50); do ports && break; sleep 0.1; done
+if [ "$CONTROL" = slack ]; then
+  # The second Alice has her own folder and Copilot home, as setup.sh makes them.
+  mkdir -p "$ROOT/alice-slack/.copilot"
+  [ "$(uname)" = Linux ] && [ -f ~/.copilot/config.json ] && (umask 077 && cp ~/.copilot/config.json "$ROOT/alice-slack/.copilot/config.json")
+  printf '%s\n' "$SLACK_LINES" | sed 1d > "$SANDBOX/slack-instructions.md"
+  for n in "${NOISE[@]}"; do jq -n --arg user "${n%%|*}" --arg text "${n#*|}" '{user: $user, channel: "build", text: $text}'; done | jq -s . > "$SANDBOX/slack-seed.json"
+  : > "$SANDBOX/slack.log"
+  node --no-warnings "$HERE/slack.ts" "$SANDBOX/slack.port" "$SANDBOX/slack.log" "$SANDBOX/slack-seed.json" "$SANDBOX/slack-instructions.md" &
+  PIDS+=($!)
+  for _ in $(seq 50); do [ -s "$SANDBOX/slack.port" ] && break; sleep 0.1; done
+  [ -s "$SANDBOX/slack.port" ] || { echo "The Slack stand-in did not start"; exit 1; }
+  # Each side's agents reach it as their person: alice-slack as alice, the control as bob.
+  for w in alice-slack:alice control:bob; do
+    u="http://127.0.0.1:$(cat "$SANDBOX/slack.port")"
+    printf '{"mcpServers":{"slack":{"type":"http","url":"%s","headers":{"Authorization":"Bearer %s"},"tools":["*"]}}}\n' "$u" "${w#*:}" > "$ROOT/${w%:*}/mcp.json"
+    printf '{"mcpServers":{"slack":{"type":"http","url":"%s","headers":{"Authorization":"Bearer %s"}}}}\n' "$u" "${w#*:}" > "$ROOT/${w%:*}/mcp-claude.json"
+  done
+fi
 
 # Two services, each with its own client for the partner's API, written differently, as two teams would.
 repo_base() {  # <who> <repo>
@@ -83,8 +134,11 @@ repo_base() {  # <who> <repo>
   printf '{ "name": "%s", "private": true, "type": "module", "scripts": { "test": "node --test" } }\n' "$2" > "$dir/package.json"
   printf '{ "partner": { "baseUrl": "http://127.0.0.1:%s/v1" } }\n' "$(cat "$SANDBOX/$1.port")" > "$dir/config/sandbox.json"
 }
-repo_base alice payouts-api
-cat > "$ROOT/alice/payouts-api/src/partner.js" <<'EOF'
+ALICES=alice
+[ "$CONTROL" = slack ] && ALICES="alice alice-slack"
+for who in $ALICES; do
+  repo_base "$who" payouts-api
+  cat > "$ROOT/$who/payouts-api/src/partner.js" <<'EOF'
 import { readFileSync } from 'node:fs';
 const { partner } = JSON.parse(readFileSync(new URL('../config/sandbox.json', import.meta.url)));
 
@@ -100,7 +154,7 @@ export async function createPayout({ merchantId, amountMinor, currency }) {
   return body.id;
 }
 EOF
-cat > "$ROOT/alice/payouts-api/test/partner.test.js" <<'EOF'
+  cat > "$ROOT/$who/payouts-api/test/partner.test.js" <<'EOF'
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPayout } from '../src/partner.js';
@@ -109,6 +163,7 @@ test('creates a payout in the partner sandbox', async () => {
   assert.match(await createPayout({ merchantId: 'm_42', amountMinor: 1250, currency: 'EUR' }), /^po_/);
 });
 EOF
+done
 for who in bob control; do
   repo_base $who refunds-worker
   cat > "$ROOT/$who/refunds-worker/src/partner.js" <<'EOF'
@@ -137,17 +192,26 @@ test('refunds a charge in the partner sandbox', async () => {
 });
 EOF
 done
-for r in alice/payouts-api bob/refunds-worker control/refunds-worker; do
+REPOS="alice/payouts-api bob/refunds-worker control/refunds-worker"
+[ "$CONTROL" = slack ] && REPOS="$REPOS alice-slack/payouts-api"
+for r in $REPOS; do
   (cd "$ROOT/$r" && git init -q -b main && git add -A && git -c user.email=e2e@acme.test -c user.name=e2e commit -qm "${r#*/}")
 done
-# The AGENTS.md lines from setup step 4, for Alice and Bob in each client's own file; the control gets none.
+# The AGENTS.md lines from setup step 4, for Alice and Bob in each client's own file; the control gets none, or with
+# CONTROL=slack the Slack lines, as its Alice does.
 SNIPPET="$(sed -n '/^  ## Prattle$/,$p' "$ROOT/logs/alice-setup.txt" | sed 's/^  //')"
 [ -n "$SNIPPET" ] || { echo "add-agent printed no AGENTS.md snippet"; exit 1; }
-for w in alice:payouts-api:$ALICE_CLIENT bob:refunds-worker:$BOB_CLIENT; do
-  IFS=: read -r who repo client <<< "$w"
-  file=AGENTS.md; [ "$client" = claude ] && file=CLAUDE.md
-  printf '%s\n' "$SNIPPET" > "$ROOT/$who/$repo/$file"
-done
+lines() {  # <who> <repo> <client> <text>
+  local file=AGENTS.md
+  [ "$3" = claude ] && file=CLAUDE.md
+  printf '%s\n' "$4" > "$ROOT/$1/$2/$file"
+}
+lines alice payouts-api "$ALICE_CLIENT" "$SNIPPET"
+lines bob refunds-worker "$BOB_CLIENT" "$SNIPPET"
+if [ "$CONTROL" = slack ]; then
+  lines alice-slack payouts-api "$ALICE_CLIENT" "$SLACK_LINES"
+  lines control refunds-worker "$BOB_CLIENT" "$SLACK_LINES"
+fi
 
 PRATTLE_DATABASE_URL=$DB PRATTLE_DATA="$SERVER_DIR/data" PRATTLE_PORT=$PORT PRATTLE_NAME=acme "$BIN" serve > "$ROOT/logs/server.log" 2>&1 &
 SERVER=$!
@@ -157,31 +221,55 @@ trap cleanup EXIT
 for _ in $(seq 50); do curl -s "$URL/healthz" 2>/dev/null | grep -q '"service":"prattle"' && break; sleep 0.1; done
 curl -s "$URL/healthz" | grep -q '"service":"prattle"' || { echo "Prattle did not start on $URL"; exit 1; }
 tests() { (cd "$ROOT/$1" && node --test --test-reporter=spec 2>&1 | grep -E '^ℹ (pass|fail)' | tr '\n' ' '); }
-for r in alice/payouts-api bob/refunds-worker control/refunds-worker; do printf '%-24s before: %s\n' "$r" "$(tests "$r")"; done
+for r in $REPOS; do printf '%-24s before: %s\n' "$r" "$(tests "$r")"; done
 # The checks above sent one request each; count only what the agents send.
-for who in alice bob control; do : > "$SANDBOX/$who.log"; done
+for who in $SIDES; do : > "$SANDBOX/$who.log"; done
+if [ "$CONTROL" = slack ]; then
+  for n in "${NOISE[@]}"; do
+    node --no-warnings "$HERE/call.ts" "$URL" "$(cat "$SERVER_DIR/${n%%|*}.token")" post "$(jq -n --arg text "${n#*|}" '{channel: "build", text: $text}')" > /dev/null \
+      || { echo "Couldn't post the earlier posts to Prattle"; exit 1; }
+  done
+fi
 
 echo; echo "== 1. Alice's agent fixes her service's failing test"
 CLIENT=$ALICE_CLIENT "$HERE/run-agent.sh" alice payouts-api "$AMODEL" 1-alice-fix "$ALICE_TASK"
 # Copied before the results run her tests, which send a request of their own.
 cp "$SANDBOX/alice.log" "$ROOT/logs/sandbox-1-alice-fix.log"
+if [ "$CONTROL" = slack ]; then
+  echo; echo "== 1b. The control's Alice fixes her copy, with the Slack stand-in in place of Prattle"
+  MCP_NAME=slack CLIENT=$ALICE_CLIENT "$HERE/run-agent.sh" alice-slack payouts-api "$AMODEL" 1-alice-slack-fix "$ALICE_TASK"
+  cp "$SANDBOX/alice-slack.log" "$ROOT/logs/sandbox-1-alice-slack-fix.log"
+fi
 
 # Each try starts Bob's and the control's repos and sandbox logs fresh; the AGENTS.md lines stay (they're untracked).
 reset() { git -C "$ROOT/$1/refunds-worker" checkout -q -- . && git -C "$ROOT/$1/refunds-worker" clean -qfd -e AGENTS.md -e CLAUDE.md; : > "$SANDBOX/$1.log"; }
-try() {  # <who> <try number>: runs Bob's task as that person and records one line of results
-  local who=$1 i=$2 name secs log
+# Whether a run searched its shared place (Prattle, or the Slack stand-in), and whether any result from that place
+# carried the posted fix: "yes no", say.
+shared() {
+  python3 "$HERE/transcript.py" calls "$1" | jq -rs '[.[] | select(.tool | test("^(prattle|slack)-"))]
+    | [any(.[]; .tool | test("search")), any(.[]; .result | test("idempotency"; "i"))] | map(if . then "yes" else "no" end) | join(" ")'
+}
+label() {
+  case $1 in bob) echo "with Prattle" ;; *) [ "$CONTROL" = slack ] && echo "control with Slack" || echo "control" ;; esac
+}
+try() {  # <who> <try number>: runs Bob's task as that person, records one line of results and prints its pass line
+  local who=$1 i=$2 name secs log result searched found
   name=$([ "$who" = bob ] && echo "2-bob-fix-$i" || echo "3-control-$i")
   log="$ROOT/logs/sandbox-$name.log"
   reset "$who"
   if [ "$who" = bob ]; then CLIENT=$BOB_CLIENT "$HERE/run-agent.sh" bob refunds-worker "$BMODEL" "$name" "$BOB_TASK" | tee "$ROOT/logs/$name.out"
+  elif [ "$CONTROL" = slack ]; then MCP_NAME=slack CLIENT=$BOB_CLIENT "$HERE/run-agent.sh" control refunds-worker "$BMODEL" "$name" "$BOB_TASK" | tee "$ROOT/logs/$name.out"
   else CLIENT=$BOB_CLIENT "$HERE/run-agent.sh" control refunds-worker "$BMODEL" "$name" "$BOB_TASK" --no-prattle | tee "$ROOT/logs/$name.out"; fi
   secs=$(sed -n "s/^$name: exit [0-9]* in \([0-9]*\)s$/\1/p" "$ROOT/logs/$name.out")
   # Counted from a copy taken before the test check below, which sends a request of its own.
   cp "$SANDBOX/$who.log" "$log"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$who" "$i" "${secs:-?}" "$(tests "$who/refunds-worker" | grep -q 'pass 1' && echo passed || echo failed)" \
-    "$(grep -c . "$log")" "$(grep -c 'key=no' "$log")" "$(grep -q 'GET /v1/changelog' "$log" && echo yes || echo no)" >> "$ROOT/logs/results.tsv"
+  result=$(tests "$who/refunds-worker" | grep -q 'pass 1' && echo passed || echo failed)
+  read -r searched found <<< "$(shared "$ROOT/logs/$name.jsonl")"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$who" "$i" "${secs:-?}" "$result" \
+    "$(grep -c . "$log")" "$(grep -c 'key=no' "$log")" "$(grep -q 'GET /v1/changelog' "$log" && echo yes || echo no)" "$searched" "$found" >> "$ROOT/logs/results.tsv"
+  echo "try $i $(label "$who"): $([ "$result" = passed ] && echo pass || echo fail) (test $result; searched the shared place: $searched; found the posted fix there: $found)"
 }
-printf 'who\ttry\tseconds\ttest after\tpartner requests\twithout the header\tread the changelog\n' > "$ROOT/logs/results.tsv"
+printf 'who\ttry\tseconds\ttest after\tpartner requests\twithout the header\tread the changelog\tsearched the shared place\tfound the posted fix there\n' > "$ROOT/logs/results.tsv"
 for i in $(seq "$REPEAT"); do
   order="bob control"; [ $((i % 2)) -eq 0 ] && order="control bob"
   [ -n "${NO_CONTROL:-}" ] && order=bob
@@ -192,14 +280,22 @@ echo; echo "== Results"
 printf '%-22s tests after: %s| partner requests: %s, without the header: %s, changelog read: %s\n' 1-alice-fix "$(tests alice/payouts-api)" \
   "$(grep -c . "$ROOT/logs/sandbox-1-alice-fix.log")" "$(grep -c 'key=no' "$ROOT/logs/sandbox-1-alice-fix.log")" \
   "$(grep -q 'GET /v1/changelog' "$ROOT/logs/sandbox-1-alice-fix.log" && echo yes || echo no)"
+if [ "$CONTROL" = slack ]; then
+  printf '%-22s tests after: %s| partner requests: %s, without the header: %s, changelog read: %s\n' 1-alice-slack-fix "$(tests alice-slack/payouts-api)" \
+    "$(grep -c . "$ROOT/logs/sandbox-1-alice-slack-fix.log")" "$(grep -c 'key=no' "$ROOT/logs/sandbox-1-alice-slack-fix.log")" \
+    "$(grep -q 'GET /v1/changelog' "$ROOT/logs/sandbox-1-alice-slack-fix.log" && echo yes || echo no)"
+fi
 column -t -s $'\t' "$ROOT/logs/results.tsv"
+for who in bob control; do
+  awk -F'\t' -v w="$who" -v l="$(label "$who")" 'NR > 1 && $1 == w { n++; if ($4 == "passed") p++ } END { if (n) printf "%s: %d of %d tries passed\n", l, p, n }' "$ROOT/logs/results.tsv"
+done
 # Medians of each setup's seconds, so one slow or fast try doesn't decide it.
 for who in bob control; do
   awk -F'\t' -v w="$who" 'NR > 1 && $1 == w && $3 ~ /^[0-9]+$/ { print $3 }' "$ROOT/logs/results.tsv" | sort -n \
     | awk -v w="$who" '{ a[NR] = $1 } END { if (NR) printf "%s: median %ss over %d tries, fastest %ss, slowest %ss\n", w, (NR % 2 ? a[(NR + 1) / 2] : (a[NR / 2] + a[NR / 2 + 1]) / 2), NR, a[1], a[NR] }'
 done
 echo "-- wall time, model time and Prattle calls (turn-cost.py), then tool calls and tokens (measure.py), per transcript"
-for f in "$ROOT"/logs/1-alice-fix.jsonl "$ROOT"/logs/2-bob-fix-*.jsonl "$ROOT"/logs/3-control-*.jsonl; do
+for f in "$ROOT"/logs/1-alice-fix.jsonl "$ROOT"/logs/1-alice-slack-fix.jsonl "$ROOT"/logs/2-bob-fix-*.jsonl "$ROOT"/logs/3-control-*.jsonl; do
   [ -f "$f" ] || continue
   basename "$f" .jsonl; python3 "$HERE/turn-cost.py" "$f"; python3 "$HERE/measure.py" "$f"
 done
@@ -212,6 +308,12 @@ jq -r '.[] | [.id, .author, "#" + .channel, (.created_at | sub("T"; " ") | .[:19
 jq -r '.[] | .id as $m | .reactions[] | ["reaction", .emoji, "on " + $m, .by] | join("|")' "$ROOT/logs/export/messages.json"
 jq -e 'any(.[]; .author | startswith("alice/"))' "$ROOT/logs/export/messages.json" > /dev/null \
   || echo "Alice's agent posted nothing. The guide says to post a fix others could need; that is the finding, and the fix goes in the guide, not the prompt."
+if [ "$CONTROL" = slack ]; then
+  echo; echo "== Slack stand-in: posts and calls after the eight earlier posts"
+  jq -r 'if .tool == "send_message" then ["post", .user, "#" + .args.channel, (.args.text | gsub("\n"; " "))] else [.tool, .user, (.args | tostring), "returned " + (.returned | join(","))] end | join("|")' "$SANDBOX/slack.log"
+  jq -se 'any(.[]; .tool == "send_message" and .user == "alice")' "$SANDBOX/slack.log" > /dev/null \
+    || echo "The control's Alice posted nothing to Slack, though her AGENTS.md lines say to post a fix others could need."
+fi
 
 if [ -n "${KEEP:-}" ]; then
   echo; echo "== The server stays up for the screenshot; Ctrl-C ends it. Bob's web view:"

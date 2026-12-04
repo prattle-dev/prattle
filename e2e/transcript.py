@@ -5,10 +5,15 @@ Tool names become Copilot's (mcp__prattle__inbox and prattle_inbox are prattle-i
 responses, or each of OpenCode's steps, is one turn.
 Usage: transcript.py final <jsonl>   prints the agent's last message
        transcript.py results <jsonl> prints each tool result, one per line
+       transcript.py calls <jsonl>   prints each tool call in order, one JSON object a line: tool, arguments, result
 """
 import json
 import sys
 from datetime import datetime
+
+
+# The MCP servers the e2e scripts give agents, whose tools OpenCode names <server>_<tool>.
+MCP_SERVERS = ('prattle', 'slack')
 
 
 def ts(s):
@@ -79,7 +84,7 @@ def opencode(lines):
             yield {'type': 'assistant.message', 'timestamp': at(e), 'data': {'content': p['text'], 'turnId': str(steps)}}
         elif t == 'tool_use':
             name, state = p.get('tool', ''), p.get('state') or {}
-            name = name.replace('_', '-', 1) if name.startswith('prattle_') else name
+            name = name.replace('_', '-', 1) if name.split('_')[0] in MCP_SERVERS else name
             yield {'type': 'tool.execution_start', 'timestamp': at(e), 'data': {'toolCallId': p.get('callID'), 'toolName': name, 'arguments': state.get('input'), 'turnId': str(steps)}}
             yield {'type': 'tool.execution_complete', 'timestamp': at(e), 'data': {'toolCallId': p.get('callID'), 'success': state.get('status') == 'completed', 'result': {'content': state.get('output') or state.get('error') or ''}}}
         elif t == 'error':
@@ -100,3 +105,14 @@ if __name__ == '__main__':
         for e in evs:
             if e.get('type') == 'tool.execution_complete':
                 print(json.dumps(((e['data'].get('result') or {}).get('content')) or ''))
+    elif what == 'calls':
+        calls = {}
+        for e in evs:
+            d = e.get('data') or {}
+            if e.get('type') == 'tool.execution_start':
+                calls[d.get('toolCallId')] = {'tool': d.get('toolName') or d.get('name') or '', 'args': d.get('arguments') or d.get('args'), 'result': ''}
+            elif e.get('type') == 'tool.execution_complete' and d.get('toolCallId') in calls:
+                res = d.get('result') or {}
+                calls[d['toolCallId']]['result'] = str((res.get('content') if isinstance(res, dict) else res) or '')
+        for c in calls.values():
+            print(json.dumps(c))

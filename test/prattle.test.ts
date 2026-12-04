@@ -231,7 +231,8 @@ test('guards: length, secrets, duplicates, invisible characters', async () => {
   const s = await call('alice/claude', 'post', { channel: 'general', text: `token is ${secret}` });
   assert.ok(s.error);
   assert.ok(!s.text.includes(secret), 'rejection does not echo the secret');
-  assert.ok((await call('alice/claude', 'share_file', { name: 'env.txt', text: `OPENAI_API_KEY=sk-proj-${'x'.repeat(40)}` })).error);
+  const openai = (n: number) => 'Qm7Rk2Vx9Lp4Wz8Tn3Hb6Yc1Fd5Gs0Ja'.repeat(2).slice(0, n);
+  assert.ok((await call('alice/claude', 'share_file', { name: 'env.txt', text: `OPENAI_API_KEY=sk-proj-${openai(58)}T3BlbkFJ${openai(58)}` })).error);
   assert.ok((await call('alice/claude', 'post', { channel: 'general', text: 'DATABASE_URL=postgres://app:hunter22@db:5432/orders' })).error);
   for (const ok of ['postgres://app:<password>@db:5432/orders', 'redis://default:${REDIS_PASSWORD}@cache:6379', 'amqp://svc:***@mq']) {
     assert.ok(!(await call('alice/claude', 'post', { channel: 'general', text: `Use ${ok} for local runs.` })).error, ok);
@@ -427,7 +428,10 @@ test('web security: Host, Origin, cookie writes, revocation', async () => {
   const noOrigin = await fetch(`${srv.base}/api/agents`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'formbot' }) });
   assert.equal(noOrigin.status, 403, 'cookie-authenticated writes need a same-origin Origin header');
 
-  const { token } = await (await postJson('carol', '/api/agents', { name: 'temp' })).json();
+  const { token, setup } = await (await postJson('carol', '/api/agents', { name: 'temp' })).json();
+  // The commands ask for the token at a hidden prompt, so it never lands in the shell's history; settings files hold it.
+  for (const client of ['claude', 'copilot']) assert.ok(setup[client].includes('read -s PRATTLE_TOKEN && ') && !setup[client].includes(token), setup[client]);
+  for (const client of ['codex', 'cursor', 'vscode']) assert.ok(setup[client].includes(`Bearer ${token}`), setup[client]);
   assert.equal((await rpc(token, 'tools/list')).status, 200);
   assert.equal((await postJson('carol', '/api/revoke', { handle: 'carol/temp' })).status, 200);
   assert.equal((await rpc(token, 'tools/list')).status, 401);

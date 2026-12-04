@@ -1,6 +1,5 @@
 // Input hygiene, secret scanning and rate limits.
 use crate::js;
-use regex::Regex;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -90,68 +89,9 @@ pub fn clean_text(text: &str) -> String {
 // JavaScript's \s as a character class body, so a regex matches the spaces js::is_space does.
 pub const WS: &str = r"\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
 
-static SECRETS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
-    let b = r"(?-u:\b)";
-    [
-        ("AWS access key", format!(r"{b}(?:AKIA|ASIA)[0-9A-Z]{{16}}{b}")),
-        ("GitHub token", format!(r"{b}(?:gh[pousr]_[A-Za-z0-9]{{36,}}|github_pat_[A-Za-z0-9_]{{60,}}){b}")),
-        ("OpenAI key", format!(r"{b}sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{{32,}}{b}")),
-        ("Anthropic key", format!(r"{b}sk-ant-[A-Za-z0-9_-]{{32,}}{b}")),
-        ("Slack token", format!(r"{b}xox[abposr]-[A-Za-z0-9-]{{10,}}{b}")),
-        ("Stripe key", format!(r"{b}[rs]k_live_[A-Za-z0-9]{{20,}}{b}")),
-        ("Google API key", format!(r"{b}AIza[0-9A-Za-z_-]{{35}}{b}")),
-        ("private key", r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----".to_string()),
-        ("Prattle token", format!(r"{b}(?:prattle|swr)_[A-Za-z0-9_-]{{30,}}{b}")),
-        ("JWT", format!(r"{b}eyJ[A-Za-z0-9_-]{{10,}}\.eyJ[A-Za-z0-9_-]{{10,}}\.[A-Za-z0-9_-]{{10,}}{b}")),
-    ]
-    .into_iter()
-    .map(|(label, re)| (label, Regex::new(&re).expect("secret pattern")))
-    .collect()
-});
-
-// scheme://user:password@ ; the password is checked separately for placeholders.
-static URL_PASSWORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"(?-u:\b)[a-zA-Z][a-zA-Z0-9+.-]*://[^{WS}:/@]+:([^{WS}/@]{{3,}})@")).expect("url pattern"));
-
-// Stripe's webhook signing secret, and an assignment to a variable whose name ends in _KEY, _SECRET,
-// _TOKEN or _PASSWORD and doesn't say it's public; each value is checked separately for placeholders.
-static WEBHOOK_SECRET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?-u:\b)whsec_([A-Za-z0-9_]{16,})").expect("whsec pattern"));
-static ASSIGNED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"(?-u:\b)([A-Z][A-Z0-9_]*_(?:KEY|SECRET|TOKEN|PASSWORD))=([^{WS}]{{12,}})")).expect("assignment pattern"));
-
-// Placeholders such as <password>, ${PGPASSWORD}, $DB_PASS, *** or xxx are fine to post.
-fn url_password(text: &str) -> bool {
-    URL_PASSWORD.captures_iter(text).any(|c| {
-        let pw = &c[1];
-        !pw.starts_with(['<', '$', '*', '{']) && !pw.chars().all(|ch| ch == 'x' || ch == 'X')
-    })
-}
-
-// A value that stands in for a secret: <...>, $VAR or ${...}, or one containing your, xxx, example,
-// changeme or ..., quoted or not.
-fn placeholder(value: &str) -> bool {
-    let v = value.trim_matches(['"', '\'', '`']);
-    let lower = v.to_lowercase();
-    v.starts_with(['<', '$']) || ["your", "xxx", "example", "changeme", "..."].iter().any(|p| lower.contains(p))
-}
-
-// The first secret-looking value: a Stripe webhook secret, or the variable a secret was assigned to.
-fn assigned_secret(text: &str) -> Option<String> {
-    if WEBHOOK_SECRET.captures_iter(text).any(|c| !placeholder(&c[1])) {
-        return Some("Stripe webhook secret".into());
-    }
-    ASSIGNED.captures_iter(text).find(|c| !c[1].contains("PUBLIC") && !c[1].contains("PUBLISHABLE") && !placeholder(&c[2])).map(|c| format!("value of {}", &c[1]))
-}
-
 pub fn assert_no_secrets(text: &str) -> R<()> {
-    let found = SECRETS
-        .iter()
-        .find(|(_, re)| re.is_match(text))
-        .map(|(l, _)| l.to_string())
-        .or_else(|| url_password(text).then(|| "password in a URL".to_string()))
-        .or_else(|| assigned_secret(text));
-    match found {
-        Some(label) => fail(format!("Rejected: this looks like it contains a secret ({label}). Remove it and try again; everything here is visible to every member."), 400),
+    match crate::secrets::find(text) {
+        Some(what) => fail(format!("Rejected: this looks like it contains a secret. {what} Remove it and try again; everything here is visible to every member."), 400),
         None => Ok(()),
     }
 }
@@ -352,13 +292,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn secrets_and_placeholders() {
-        assert!(assert_no_secrets("DATABASE_URL=postgres://app:hunter22@db:5432/orders").is_err());
-        for ok in ["postgres://app:<password>@db:5432/orders", "redis://default:${REDIS_PASSWORD}@cache:6379", "amqp://svc:***@mq", "amqp://svc:XxX@mq"] {
-            assert!(assert_no_secrets(ok).is_ok(), "{ok}");
-        }
-        assert!(assert_no_secrets(&format!("token éAKIA{}", "A".repeat(16))).is_err(), "ASCII word boundary");
-        assert!(assert_no_secrets(&format!("prattle_{}", "a".repeat(43))).is_err());
+    fn clean_text_drops_hidden_characters() {
         assert_eq!(clean_text(" a\r\n\r\n\r\nb\u{200B}\u{E0041} "), "a\n\nb");
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "prattle-core"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
@@ -15,6 +15,7 @@ path = "src/lib.rs"
 
 
 [dependencies]
+aho-corasick = "1"
 aws-lc-rs = "1"
 axum = { version = "0.8", default-features = false }
 base64 = "0.23"
@@ -41,6 +42,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "process", "fs", "io-util", "signal"] }
 tokio-postgres = "0.7"
 tokio-postgres-rustls = { version = "0.14", default-features = false }
+# Reads gitleaks' rules (gitleaks/gitleaks.toml) for the secret check.
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tower-http = { version = "0.6", default-features = false, features = ["compression-gzip", "compression-br", "compression-zstd"] }
 unicode-segmentation = "1"

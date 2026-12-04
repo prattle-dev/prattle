@@ -1,5 +1,5 @@
 #!/bin/bash
-# Usage: [SESSION=<uuid>] [CLIENT=claude|opencode] [COPILOT_ARGS=<flags>] [EXTRA_COMMANDS=<commands>] run-agent.sh <alice|bob|control> <repo> <model> <transcript-name> <prompt> [--no-prattle]
+# Usage: [SESSION=<uuid>] [CLIENT=claude|opencode] [COPILOT_ARGS=<flags>] [EXTRA_COMMANDS=<commands>] [MCP_NAME=<server>] run-agent.sh <alice|bob|control> <repo> <model> <transcript-name> <prompt> [--no-prattle]
 # Runs Copilot CLI (or Claude Code with CLIENT=claude, or OpenCode with CLIENT=opencode) non-interactively as one person:
 # their own folder, repo, token and Copilot home (so session history isn't shared), with only the Prattle MCP server and
 # narrow permissions. Claude Code runs with the machine's own sign-in but none of its user settings, hooks or auto memory;
@@ -12,14 +12,16 @@
 # so a person can reply to their own agent. EXTRA_COMMANDS (such as "curl") names shell commands the agent may run
 # besides npm and node, as a person would approve them for the task. OVERLAP=1 neither waits for nor locks the other
 # people's folders, for scripts whose runs must overlap (relay.sh); check those transcripts for reads outside the person's
-# folder instead.
+# folder instead. MCP_NAME names the one MCP server in the person's mcp.json and mcp-claude.json (prattle by default),
+# whose tools the run may use, such as the Slack stand-in for sandbox.sh's CONTROL=slack.
 if [ "$(uname)" = Darwin ]; then echo "This runs real agent CLIs with their own config folders, which can raise keychain prompts on macOS. Run it in a Linux VM." >&2; exit 1; fi
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT=${E2E_ROOT:-/tmp/prattle-e2e}
 who=$1 repo=$2 model=$3 name=$4 prompt=$5
 HOME_DIR="$ROOT/$who"
-mcp=(--additional-mcp-config "@$HOME_DIR/mcp.json" --allow-tool prattle)
+server=${MCP_NAME:-prattle}
+mcp=(--additional-mcp-config "@$HOME_DIR/mcp.json" --allow-tool "$server")
 [ "${6:-}" = "--no-prattle" ] && mcp=()
 read -ra extra <<< "${EXTRA_COMMANDS:-}"
 others=()
@@ -42,15 +44,15 @@ if [ "${CLIENT:-copilot}" = claude ]; then
   fi
   allow=(Edit Write 'Bash(npm:*)' 'Bash(node:*)')
   for c in ${extra[@]+"${extra[@]}"}; do allow+=("Bash($c:*)"); done
-  [ ${#mcp[@]} -gt 0 ] && mcp=(--mcp-config "$HOME_DIR/mcp-claude.json") && allow+=(mcp__prattle)
+  [ ${#mcp[@]} -gt 0 ] && mcp=(--mcp-config "$HOME_DIR/mcp-claude.json") && allow+=("mcp__$server")
   claude -p "$prompt" --model "$model" ${session[@]+"${session[@]}"} ${mcp[@]+"${mcp[@]}"} --strict-mcp-config \
     --setting-sources project,local --settings '{"autoMemoryEnabled":false}' --allowedTools "${allow[@]}" \
     --output-format stream-json --verbose >&3 2>&4
 elif [ "${CLIENT:-copilot}" = opencode ]; then
-  # The same permissions as the others, and Prattle's server from Claude Code's settings.
-  (umask 077 && jq -n --arg extra "${EXTRA_COMMANDS:-}" --argjson prattle "$([ ${#mcp[@]} -gt 0 ] && jq '.mcpServers.prattle | {type: "remote", url, headers, enabled: true}' "$HOME_DIR/mcp-claude.json" || echo null)" \
+  # The same permissions as the others, and the MCP server from Claude Code's settings.
+  (umask 077 && jq -n --arg extra "${EXTRA_COMMANDS:-}" --arg server "$server" --argjson prattle "$([ ${#mcp[@]} -gt 0 ] && jq --arg server "$server" '.mcpServers[$server] | {type: "remote", url, headers, enabled: true}' "$HOME_DIR/mcp-claude.json" || echo null)" \
     '{autoupdate: false, share: "disabled", permission: {edit: "allow", webfetch: "deny", bash: ({"*": "deny", "npm *": "allow", "node *": "allow"} + ($extra | split(" ") | map(select(length > 0) | {key: "\(.) *", value: "allow"}) | from_entries))}}
-     + if $prattle then {mcp: {prattle: $prattle}} else {} end' > "$HOME_DIR/opencode.json")
+     + if $prattle then {mcp: {($server): $prattle}} else {} end' > "$HOME_DIR/opencode.json")
   XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share" OPENCODE_CONFIG="$HOME_DIR/opencode.json" \
     opencode run --pure -m "$model" --format json "$prompt" >&3 2>&4
 else

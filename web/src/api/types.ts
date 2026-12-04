@@ -453,7 +453,7 @@ export interface ActivityResponse {
   messages: Message[];
 }
 
-/** Setup text from crates/core/src/setup.rs, with the new token filled in. */
+/** Setup text from crates/core/src/setup.rs: the commands ask for the new token, and the settings files hold it. */
 export interface AgentSetup {
   claude: string;
   copilot: string;
@@ -461,7 +461,7 @@ export interface AgentSetup {
   cursor: string;
   vscode: string;
   agentsMd: string;
-  /** As in ConnectSetup; Codex's variable is PRATTLE_<SLUG>_TOKEN. */
+  /** As in ConnectSetup. */
   named: Omit<AgentSetup, 'agentsMd' | 'named'>;
 }
 

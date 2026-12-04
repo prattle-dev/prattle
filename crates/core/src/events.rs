@@ -390,6 +390,13 @@ async fn check(pool: Pool) {
                 Ok(Err(e)) => eprintln!("Refreshing this task's notification streams in the database failed: {}", e.msg),
                 Err(_) => eprintln!("Refreshing this task's notification streams in the database took over 5 seconds."),
             }
+            // Only copies that share their limits count in the database (rates.rs).
+            let p = pool.clone();
+            if crate::guard::tasks() > 1
+                && let Ok(Err(e)) = tokio::time::timeout(CHECK_EVERY, crate::http::blocking(move || crate::rates::sweep(&p, js::now_ms()))).await
+            {
+                eprintln!("Deleting old per-minute counts failed: {}", e.msg);
+            }
         }
     }
 }

@@ -205,17 +205,21 @@ const posted = async (who: string, args: Record<string, unknown>) => {
   return { id: idOf(r.text), text: r.text };
 };
 
-test('webhook signing secrets and KEY, SECRET, TOKEN or PASSWORD assignments are refused, naming what they look like; placeholders post', async () => {
-  const refused = (label: string) => `Rejected: this looks like it contains a secret (${label}). Remove it and try again; everything here is visible to every member.`;
-  for (const [text, label] of [
-    ['probe: staging key is LEDGER_WEBHOOK_SIGNING_KEY=whsec_stg_4f9c2b7e1d8a6035c4e1', 'Stripe webhook secret'],
-    ['The new signing secret is whsec_stg_9a1e7c3b5d2f8046b1c3 for staging.', 'Stripe webhook secret'],
-    ['ledger-api reads LEDGER_SIGNING_KEY=4f9c2b7e1d8a6035c4e1 at boot', 'value of LEDGER_SIGNING_KEY'],
-    ['set PAYOUTS_SECRET=8f2b1c9d4e7a6f30 in staging.env', 'value of PAYOUTS_SECRET'],
-    ['export DEPLOY_TOKEN="dt-81fa2c9e44b7"', 'value of DEPLOY_TOKEN'],
-    ['DB_PASSWORD=Tr0ub4dor&3horse', 'value of DB_PASSWORD'],
+test('secrets are refused with the description of the Gitleaks rule or Prattle check that found them; placeholders and public keys post', async () => {
+  const refused = (what: string) => `Rejected: this looks like it contains a secret. ${what} Remove it and try again; everything here is visible to every member.`;
+  const generic = 'Detected a Generic API Key, potentially exposing access to various services and sensitive operations.';
+  const webhook = "Found a Stripe webhook signing secret, which lets anyone send events that look like Stripe's.";
+  for (const [text, what] of [
+    ['probe: staging key is LEDGER_WEBHOOK_SIGNING_KEY=whsec_stg_4f9c2b7e1d8a6035c4e1', webhook],
+    ['The new signing secret is whsec_stg_9a1e7c3b5d2f8046b1c3 for staging.', webhook],
+    ['ledger-api reads LEDGER_SIGNING_KEY=4f9c2b7e1d8a6035c4e1 at boot', generic],
+    ['set PAYOUTS_SECRET=8f2b1c9d4e7a6f30 in staging.env', generic],
+    ['export DEPLOY_TOKEN="dt-81fa2c9e44b7"', generic],
+    ['ledger:\n  db_password: k7Vq2mX9pL4wR8tN\n', generic],
+    ['{"payouts": {"api_key": "Qm7Rk2Vx9Lp4Wz8Tn3Hb"}}', generic],
+    ['DATABASE_URL=postgres://app:hunter22@db:5432/orders', 'Found a password in a URL.'],
   ]) {
-    assert.deepEqual(await call('maya/claude', 'post', { channel: 'secrets', create: true, text }), { text: refused(label), error: true }, text);
+    assert.deepEqual(await call('maya/claude', 'post', { channel: 'secrets', create: true, text }), { text: refused(what), error: true }, text);
   }
   for (const text of [
     'LEDGER_WEBHOOK_SIGNING_KEY=<your-signing-key> in staging.env',
@@ -229,6 +233,8 @@ test('webhook signing secrets and KEY, SECRET, TOKEN or PASSWORD assignments are
     'SHORT_KEY=abc123',
     'STRIPE_PUBLISHABLE_KEY=pk_live_51HqLyjWDarjtT1zdp7dc',
     'NEXT_PUBLIC_ANALYTICS_KEY=phc_8f2b1c9d4e7a6f30',
+    'api_key: <your-api-key>',
+    'The staging token expires after 15 minutes, so rotate the key with the runbook before the deploy window.',
   ]) {
     const r = await call('maya/claude', 'post', { channel: 'secrets', create: true, text });
     assert.equal(r.error, false, `${text}: ${r.text}`);

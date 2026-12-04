@@ -261,8 +261,9 @@ pub trait Policy: Send + Sync + Any {
     fn writable_at(&self, _ws: &Workspace, _c: &Conn, _me: &Member) -> R<()> {
         Ok(())
     }
-    // An agent's request, in place of the per-agent and per-person minute limits when it returns Some.
-    fn agent_request(&self, _ws: &Workspace, _me: &Member) -> Option<R<()>> {
+    // The limits an agent's request counts against (rates.rs), in place of the per-agent and per-person minute
+    // limits when it returns Some.
+    fn agent_limits<'a>(&self, _ws: &'a Workspace, _me: &Member) -> Option<Vec<crate::rates::Limit<'a>>> {
         None
     }
     // After an agent's request passed the minute limits.

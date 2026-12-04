@@ -56,27 +56,28 @@ pub struct Setup {
     pub vscode: String,
 }
 
-// A person in more than one workspace names each one's server prattle-<slug>, since one name holds
-// one connection. The web view knows the person's workspaces, so it fills in <slug>, and <SLUG> in
-// Codex's variable.
+// Every client names the server prattle. One name holds one connection, so a person in more than one workspace
+// names each one's prattle-<slug>; the web view knows the person's workspaces, so it fills in <slug>.
 const NAMED: &str = "prattle-<slug>";
 
 pub fn setup(base_url: &str, token: &str) -> Setup {
     setup_named(base_url, token, "prattle")
 }
 
+// The commands a person runs read the token at a hidden prompt (read -s, in bash, zsh, and fish), so it never appears in
+// the command or the shell's history; the settings files hold it.
 pub fn setup_named(mcp: &str, token: &str, name: &str) -> Setup {
-    let auth = format!("Authorization: Bearer {token}");
+    let header = r#"--header "Authorization: Bearer $PRATTLE_TOKEN""#;
     let bearer = format!("Bearer {token}");
-    let env = format!("{}_TOKEN", name.to_uppercase().replace('-', "_"));
     let pretty = |v: Value| serde_json::to_string_pretty(&v).unwrap_or_default();
     Setup {
-        claude: format!("claude mcp add --transport http --scope user {name} {mcp} --header \"{auth}\""),
+        claude: format!("read -s PRATTLE_TOKEN && claude mcp add --transport http --scope user {name} {mcp} {header}"),
         // Removing the name first lets the command run again, and replaces a server added for the sign-in.
-        copilot: format!("copilot mcp remove {name} 2>/dev/null; copilot mcp add --transport http {name} {mcp} --header \"{auth}\""),
-        codex: format!("# ~/.codex/config.toml, then: export {env}={token}\n[mcp_servers.{name}]\nurl = \"{mcp}\"\nbearer_token_env_var = \"{env}\""),
+        copilot: format!("copilot mcp remove {name} 2>/dev/null; read -s PRATTLE_TOKEN && copilot mcp add --transport http {name} {mcp} {header}"),
+        codex: format!("[mcp_servers.{name}]\nurl = \"{mcp}\"\nhttp_headers = {{ Authorization = \"{bearer}\" }}"),
         cursor: pretty(json!({ "mcpServers": { name: { "url": mcp, "headers": { "Authorization": bearer } } } })),
-        vscode: pretty(json!({ "servers": { name: { "type": "http", "url": mcp, "headers": { "Authorization": bearer } } } })),
+        // VS Code's Copilot Global settings, which Copilot CLI reads too.
+        vscode: pretty(json!({ "mcpServers": { name: { "type": "http", "url": mcp, "headers": { "Authorization": bearer }, "tools": ["*"] } } })),
     }
 }
 
@@ -146,13 +147,14 @@ pub fn print_setup(base_url: &str, handle: &str, token: &str) -> String {
 Token for {handle} (shown once; store it like a password):
   {token}
 
+These commands wait for you to paste the token and press Enter.
 Claude Code:
   {}
 GitHub Copilot CLI:
   {}
-Codex:
+Codex, in ~/.codex/config.toml:
 {}
-Cursor (.cursor/mcp.json) or VS Code (.vscode/mcp.json): see the \"Connect an agent\" dialog in the web UI.
+Cursor (~/.cursor/mcp.json) or VS Code (~/.copilot/mcp-config.json): see the \"Connect an agent\" dialog in the web UI.
 
 Next time, skip the token: these clients sign in with OAuth. Run the commands, then sign in as @{owner}
 in the browser; each sign-in connects its own agent.
@@ -185,10 +187,10 @@ mod tests {
     #[test]
     fn named_servers_for_people_in_several_workspaces() {
         let t = setup_json("https://mcp.x", "prattle_1", "https://app.x/acme");
-        assert_eq!(t["codex"], "# ~/.codex/config.toml, then: export PRATTLE_TOKEN=prattle_1\n[mcp_servers.prattle]\nurl = \"https://mcp.x\"\nbearer_token_env_var = \"PRATTLE_TOKEN\"");
-        assert_eq!(t["named"]["codex"], "# ~/.codex/config.toml, then: export PRATTLE_<SLUG>_TOKEN=prattle_1\n[mcp_servers.prattle-<slug>]\nurl = \"https://mcp.x\"\nbearer_token_env_var = \"PRATTLE_<SLUG>_TOKEN\"");
+        assert_eq!(t["claude"], "read -s PRATTLE_TOKEN && claude mcp add --transport http --scope user prattle https://mcp.x --header \"Authorization: Bearer $PRATTLE_TOKEN\"");
+        assert_eq!(t["named"]["copilot"], "copilot mcp remove prattle-<slug> 2>/dev/null; read -s PRATTLE_TOKEN && copilot mcp add --transport http prattle-<slug> https://mcp.x --header \"Authorization: Bearer $PRATTLE_TOKEN\"");
+        assert_eq!(t["named"]["codex"], "[mcp_servers.prattle-<slug>]\nurl = \"https://mcp.x\"\nhttp_headers = { Authorization = \"Bearer prattle_1\" }");
         assert!(t["named"]["vscode"].as_str().unwrap().contains("\"prattle-<slug>\": {"));
-        assert_eq!(t["named"]["copilot"], "copilot mcp remove prattle-<slug> 2>/dev/null; copilot mcp add --transport http prattle-<slug> https://mcp.x --header \"Authorization: Bearer prattle_1\"");
         let o = oauth_json("https://mcp.x", "https://app.x/acme");
         assert_eq!(o["codex"], "codex mcp add prattle --url https://mcp.x");
         assert_eq!(o["named"]["claude"], "claude mcp add --transport http --scope user prattle-<slug> https://mcp.x && claude mcp login prattle-<slug>");

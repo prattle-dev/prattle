@@ -221,13 +221,18 @@ fn land(ws: &Workspace, c: &crate::db::Conn, id: i64, size: i64, kind: &str, sta
 const READ: usize = 4 << 20;
 // A line longer than this is checked in pieces cut at a space or tab, or anywhere if it has none.
 const LONG_LINE: usize = 8 << 20;
+// The whole lines among the last this many bytes checked are checked again with the next piece, for the
+// rules that span lines, such as a password on the line after its name or a whole private key.
+const OVERLAP: usize = 16 << 10;
 
 // Checks text a piece at a time, as `next` reads it (None at the end), for secrets, and returns its
 // first VIEW_TEXT_BYTES and one byte more, for search and to tell a longer file. Each piece ends at a line
-// break, which no secret pattern spans, so the check finds what it would in the whole text; only a line
-// longer than LONG_LINE is cut elsewhere. It holds at most about LONG_LINE + READ bytes, whatever the size.
+// break and starts with the lines before it, up to OVERLAP bytes, so the check finds what it would in the
+// whole text unless a match spans more than that; only a line longer than LONG_LINE is cut elsewhere. It
+// holds at most about LONG_LINE + READ bytes, whatever the size.
 pub(crate) fn check_text(mut next: impl FnMut() -> R<Option<Vec<u8>>>) -> R<Vec<u8>> {
-    let (mut start, mut rest) = (Vec::new(), Vec::new());
+    // `rest` starts with the `checked` bytes kept from the last piece.
+    let (mut start, mut rest, mut checked) = (Vec::new(), Vec::new(), 0);
     loop {
         let piece = next()?;
         let end = piece.is_none();
@@ -235,17 +240,22 @@ pub(crate) fn check_text(mut next: impl FnMut() -> R<Option<Vec<u8>>>) -> R<Vec<
             start.extend_from_slice(&p[..p.len().min((VIEW_TEXT_BYTES + 1).saturating_sub(start.len()))]);
             rest.extend_from_slice(&p);
         }
-        let cut = match rest.iter().rposition(|b| *b == b'\n') {
-            _ if end => rest.len(),
-            Some(i) => i + 1,
-            None if rest.len() > LONG_LINE => rest.iter().rposition(|b| *b == b' ' || *b == b'\t').map_or(rest.len(), |i| i + 1),
-            None => continue,
-        };
+        let new = &rest[checked..];
+        let cut = checked
+            + match new.iter().rposition(|b| *b == b'\n') {
+                _ if end => new.len(),
+                Some(i) => i + 1,
+                None if new.len() > LONG_LINE => new.iter().rposition(|b| *b == b' ' || *b == b'\t').map_or(new.len(), |i| i + 1),
+                None => continue,
+            };
         crate::guard::assert_no_secrets(&String::from_utf8_lossy(&rest[..cut]))?;
-        rest.drain(..cut);
         if end {
             return Ok(start);
         }
+        let from = cut.saturating_sub(OVERLAP);
+        let keep = if from == 0 { 0 } else { rest[from..cut].iter().position(|b| *b == b'\n').map_or(cut, |i| from + i + 1) };
+        rest.drain(..keep);
+        checked = cut - keep;
     }
 }
 
@@ -798,10 +808,12 @@ mod tests {
                 Ok((!piece.is_empty()).then_some(piece))
             })
         };
-        let key = format!("AKIA{}", "Q".repeat(16));
+        let key = format!("AKIA{}", "Z7QH2M4KXB6TN3VD");
         let lines = "ok\n".repeat(2 << 20);
         assert!(check(format!("{lines}key {key}\nok\n").as_bytes(), 1000).is_err(), "a key split across reads");
         assert!(check(format!("{}{key}", "a ".repeat(5 << 20)).as_bytes(), 1 << 20).is_err(), "at the end of a line past LONG_LINE");
+        let name = format!("{lines}db_password:\n");
+        assert!(check(format!("{name}  k7Vq2mX9pL4wR8tN\nok\n").as_bytes(), name.len()).is_err(), "a password on the line after its name, in the next read");
         let start = check(lines.as_bytes(), READ).expect("no secret");
         assert_eq!(start.len(), VIEW_TEXT_BYTES + 1, "the first 1 MB and one byte more");
         assert_eq!(check(b"short", 2).expect("no secret"), b"short");

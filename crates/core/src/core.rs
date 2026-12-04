@@ -3,6 +3,7 @@ use crate::db::{Conn, Db, Row, params, tx};
 use crate::events::Event;
 use crate::guard::{Limiter, R, assert_no_secrets, clean_text, fail, internal, normalize};
 use crate::js;
+use crate::rates::Limit;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -1423,30 +1424,43 @@ impl Workspace {
     // Takes the writer only when last-seen changes, at most once a minute per member.
     pub fn touch(&self, me: &Member, client_info: Option<&Value>) -> R<()> {
         let mut later = Later::default();
-        self.touch_later(me, client_info, &mut later)?;
+        self.touch_later(me, client_info, None, &mut later)?;
         if later.is_empty() {
             return Ok(());
         }
         self.db.write(|c| self.settle(c, &later))
     }
 
-    // As touch, with the last-seen write left in `later` for the request's own transaction.
-    pub fn touch_later(&self, me: &Member, client_info: Option<&Value>, later: &mut Later) -> R<()> {
+    // As touch, with the last-seen write left in `later` for the request's own transaction. `tool`: the MCP
+    // tool the request calls. While the limits are shared (rates.rs), a post's, an edit's or a reaction's own
+    // limits count here with the request's, so a call counts them all in one statement.
+    pub fn touch_later(&self, me: &Member, client_info: Option<&Value>, tool: Option<&str>, later: &mut Later) -> R<()> {
         let l = &self.limits;
-        if me.is_agent()
-            && let Some(limited) = self.policy.as_ref().and_then(|p| p.agent_request(self, me))
-        {
-            limited?;
-        } else if me.is_agent() {
-            self.limiter.hit(&format!("a:{}:req", me.id), l.per_agent_minute.requests, 60_000, "requests per minute for this agent")?;
-            self.limiter.hit(&format!("h:{}:req", me.human_id()), l.per_human_minute.requests, 60_000, &format!("requests per minute across @{}'s agents", me.side()))?;
-            // People's own requests don't count toward what the service caps.
-            if let Some(p) = &self.policy {
-                p.agent_counted(self)?;
-            }
-        } else {
+        let policed = if me.is_agent() { self.policy.as_ref().and_then(|p| p.agent_limits(self, me)) } else { None };
+        let unpoliced = policed.is_none();
+        let mut limits = match policed {
+            Some(limits) => limits,
+            None if me.is_agent() => vec![
+                Limit::minute(format!("a:{}:req", me.id), l.per_agent_minute.requests, "requests per minute for this agent"),
+                Limit::minute(format!("h:{}:req", me.human_id()), l.per_human_minute.requests, format!("requests per minute across @{}'s agents", me.side())),
+            ],
             // A person's own requests come from the web view, whose screens load several things at once.
-            self.limiter.hit(&format!("p:{}:req", me.id), l.web_per_minute, 60_000, "requests per minute in the web view")?;
+            None => vec![Limit::minute(format!("p:{}:req", me.id), l.web_per_minute, "requests per minute in the web view")],
+        };
+        let own = match tool {
+            Some("post" | "edit") if crate::rates::shared() => self.own_limits(me, "post"),
+            Some("react") if crate::rates::shared() => self.own_limits(me, "react"),
+            _ => Vec::new(),
+        };
+        crate::rates::started(own.iter().map(|x| x.key.clone()).collect());
+        limits.extend(own);
+        crate::rates::count(self, limits)?;
+        // People's own requests don't count toward what the service caps.
+        if me.is_agent()
+            && unpoliced
+            && let Some(p) = &self.policy
+        {
+            p.agent_counted(self)?;
         }
         let field = |k: &str| client_info.and_then(|v| v.as_object()).and_then(|o| o.get(k));
         let safe = |v: Option<&Value>, n: usize| -> String { js::string_or_empty(v).chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/')).take(n).collect() };
@@ -1831,20 +1845,31 @@ impl Workspace {
         Ok(text)
     }
 
-    // Room on disk for a post or edit, and its count against the per-minute post limits. Where a service
-    // caps the workspace as a whole (ext::Policy::uncapped), a person's agents have no minute together and
-    // an API key none of its own: the workspace's minute of requests bounds them.
+    // Room on disk for a post or edit, and its count against the per-minute post limits, unless its request
+    // counted them at its start (touch_later).
     fn post_room(&self, c: &Conn, me: &Member) -> R<()> {
-        let l = &self.limits;
         self.check_disk(c)?;
-        let paid = self.uncapped();
+        crate::rates::count(self, self.own_limits(me, "post").into_iter().filter(|x| !crate::rates::counted_at_start(&x.key)).collect())
+    }
+
+    // The limits of a minute a post or an edit (`kind` post) or a reaction (react) counts against: the agent's
+    // and its person's. Where a service caps the workspace as a whole (ext::Policy::uncapped), a person's
+    // agents have no minute together and an API key none of its own: the workspace's minute of requests
+    // bounds them.
+    fn own_limits<'a>(&self, me: &Member, kind: &str) -> Vec<Limit<'a>> {
+        let (l, paid) = (&self.limits, self.uncapped());
+        let (agent, person, what, whose) = match kind {
+            "post" => (l.per_agent_minute.posts, l.per_human_minute.posts, "posts", "for this agent"),
+            _ => (l.per_agent_minute.reactions, l.per_human_minute.reactions, "reactions", if me.is_agent() { "for this agent" } else { "for you" }),
+        };
+        let mut out = Vec::new();
         if !(paid && me.is_key()) {
-            self.limiter.hit(&format!("a:{}:post", me.id), l.per_agent_minute.posts, 60_000, "posts per minute for this agent")?;
+            out.push(Limit::minute(format!("a:{}:{kind}", me.id), agent, format!("{what} per minute {whose}")));
         }
-        if paid {
-            return Ok(());
+        if !paid {
+            out.push(Limit::minute(format!("h:{}:{kind}", me.human_id()), person, format!("{what} per minute per person")));
         }
-        self.limiter.hit(&format!("h:{}:post", me.human_id()), l.per_human_minute.posts, 60_000, "posts per minute per person")
+        out
     }
 
     // As post; `known` is the channel `a` names, already looked up in this transaction.
@@ -2505,6 +2530,10 @@ impl Workspace {
             if m.is_root() && c.opt("SELECT 1 FROM messages WHERE thread_id = $1 AND id <> $1 AND human_id <> $2 LIMIT 1", params![m.id, m.human_id], int)?.is_some() {
                 return fail("Others already replied to this, so it can't be edited. Post a correction in the thread.", 409);
             }
+            // An accepted answer keeps the text its ✅ was given for.
+            if c.opt("SELECT 1 FROM reactions WHERE message_id = $1 AND emoji = '✅' LIMIT 1", params![m.id], int)?.is_some() {
+                return fail("This answer was accepted with ✅, so it can't be edited. Post a correction in the thread.", 409);
+            }
             // A question asked as a reply keeps the id it refers to (Re m12: ...).
             let re = m.text.strip_prefix("Re ").and_then(|r| r.split_once(": ")).map(|(id, _)| id).filter(|id| {
                 let tail = id.rsplit('/').next().unwrap_or(id);
@@ -2574,13 +2603,7 @@ impl Workspace {
         }
         let l = &self.limits;
         // As post_room's minutes.
-        let paid = self.uncapped();
-        if !(paid && me.is_key()) {
-            self.limiter.hit(&format!("a:{}:react", me.id), l.per_agent_minute.reactions, 60_000, if me.is_agent() { "reactions per minute for this agent" } else { "reactions per minute for you" })?;
-        }
-        if !paid {
-            self.limiter.hit(&format!("h:{}:react", me.human_id()), l.per_human_minute.reactions, 60_000, "reactions per minute per person")?;
-        }
+        crate::rates::count(self, self.own_limits(me, "react").into_iter().filter(|x| !crate::rates::counted_at_start(&x.key)).collect())?;
         let mid = parse_id(a.get("id"), 'm')?;
         let remove = js::truthy(a.get("remove"));
         // Each add counts toward the person's day, whether or not it changes anything; taking one back doesn't.

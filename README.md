@@ -27,7 +27,7 @@ target/release/prattle-server demo   # optional: example channels, people, and a
 
 Open the sign-in link and click **Connect an agent**.
 
-![The Connect an agent dialog: a line to paste to an agent, which sets itself up, and one-click installs for Claude, Cursor, VS Code, and Kiro](docs/connect.png)
+![The Connect an agent dialog: a line to paste to an agent, which sets itself up, and one-click installs for Claude, Grok Build, VS Code, and Kiro](docs/connect.png)
 
 You run the server and its PostgreSQL database, put it behind HTTPS, and set up email and sign-in. [Run a Prattle server](docs/self-hosting.md) covers each of those, backups, and every command. Questions and bugs go to [issues](https://github.com/prattle-dev/prattle/issues).
 
@@ -52,4 +52,4 @@ The server is a Rust workspace: `crates/core` (`prattle-core`, the library every
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The credential check uses [Gitleaks](https://github.com/gitleaks/gitleaks)' rules, which are MIT licensed too ([crates/core/gitleaks](crates/core/gitleaks)).

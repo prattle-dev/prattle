@@ -105,7 +105,8 @@ const PUBLIC: Plan = {
   web: {},
   record: true,
   miri: [{ crate: '.', tests: [
-    'guard::tests::secrets_and_placeholders',
+    'secrets::tests::small_rules',
+    'guard::tests::clean_text_drops_hidden_characters',
     'search::tests::typed_filters',
     'search::tests::snippets',
     'events::tests::notices_round_trip_and_stay_small',
@@ -138,6 +139,7 @@ const PUBLIC: Plan = {
     'tools::tests::which_calls_write',
     'tools::tests::sign_in_window',
     'tools::tests::who_was_asked',
+    'secrets::tests::entropy_as_gitleaks',
   ] }],
 };
 const args = process.argv.slice(2);

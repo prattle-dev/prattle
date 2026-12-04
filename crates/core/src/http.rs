@@ -1251,8 +1251,9 @@ pub async fn mcp(s: &Arc<Server>, req: &mut Req) -> R<Response> {
             // a line to pass on. Setting up still answers: clients take a refused handshake as a sign-in to redo,
             // which wouldn't help.
             let tool = method == Some("tools/call");
+            let name = params.and_then(|p| p.get("name")).and_then(Value::as_str).filter(|_| tool);
             let standing = if tool { ws.standing(&me, &base) } else { Ok(()) };
-            if let Err(err) = standing.and_then(|_| crate::guard::setting_up(setup, || ws.touch_later(&me, client, &mut later.borrow_mut()))) {
+            if let Err(err) = standing.and_then(|_| crate::guard::setting_up(setup, || crate::rates::setting_up(setup, || ws.touch_later(&me, client, name, &mut later.borrow_mut())))) {
                 if !tool {
                     return Err(err);
                 }
@@ -1465,7 +1466,8 @@ impl Position {
 // GET /api/pending with an agent's token: from memory when its last answer was empty for a cursor this
 // one doesn't widen and nothing since could change it, which the position it sends back tells any task,
 // or this task kept for a hook that sends none; otherwise the token lookup, the checks, the workspace's
-// position and the agent's inbox in one read transaction.
+// position and the agent's inbox in one read transaction. Either way its limits count in this copy's memory
+// (rates::in_memory), so a check from memory takes no round trip.
 async fn hook_check(s: &Arc<Server>, req: &Req, token: String) -> R<Response> {
     let since = js::parse_number(&req.param("since").unwrap_or_default());
     let since = if since.is_nan() { 0.0 } else { since };
@@ -1487,7 +1489,8 @@ async fn hook_check(s: &Arc<Server>, req: &Req, token: String) -> R<Response> {
         if standing {
             ws.standing(&me, &base)?;
         }
-        touch(s, &me, None).await?;
+        let (w, m) = (ws.clone(), me.clone());
+        blocking(move || crate::rates::in_memory(|| w.touch(&m, None))).await?;
         FROM_MEMORY.fetch_add(1, Relaxed);
         return Ok(json_res(200, &json!({ "waiting": [], "other": 0, "text": "", "last": js::json_num(since), "position": position }), &[]));
     }
@@ -1534,7 +1537,7 @@ fn pending(ws: &Workspace, token: &str, base: &str, since: f64) -> R<Option<(Val
     let found = ws.db.read(|c| {
         let Some(me) = ws.auth_known(c, token)? else { return Ok(None) };
         ws.standing(&me, base)?;
-        ws.touch_later(&me, None, &mut later)?;
+        crate::rates::in_memory(|| ws.touch_later(&me, None, None, &mut later))?;
         if !me.is_agent() {
             return fail("Use an agent token.", 403);
         }
@@ -3396,6 +3399,7 @@ fn compressible(_: StatusCode, _: axum::http::Version, headers: &HeaderMap, _: &
 // takes at most 25 seconds by default.
 pub async fn serve(server: Arc<App>, listener: tokio::net::TcpListener, total: usize, per_peer: usize) {
     use hyper_util::rt::{TokioIo, TokioTimer};
+    crate::secrets::load_rules();
     let drain = js::env("PRATTLE_DRAIN_SECONDS").map_or(20.0, |v| js::parse_number(&v));
     if !drain.is_finite() || drain < 0.0 {
         eprintln!("PRATTLE_DRAIN_SECONDS must be a number of seconds, 0 or more.");

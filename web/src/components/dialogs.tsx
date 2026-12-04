@@ -14,12 +14,15 @@ import { Confirm, Dialog, DialogFooter } from './modal.tsx';
 // Copilot CLI shows its model a server's instructions only with --allow-all-mcp-server-instructions, so without these lines its agents aren't told when to use Prattle.
 const COPILOT_LINES = `Then add the lines from the AGENTS.md tab to ~/.copilot/copilot-instructions.md, so Copilot uses ${BRAND} in every repo.`;
 
+// The commands read the token at a hidden prompt, so it stays out of the shell's history.
+const PASTE = 'Run in a terminal, then paste the token and press Enter:';
+
 const SETUP: { key: Exclude<keyof AgentSetup, 'named'>; tab: string; how: string; after?: string }[] = [
-  { key: 'claude', tab: 'Claude Code', how: 'Run in a terminal:' },
-  { key: 'copilot', tab: 'Copilot CLI', how: 'Run in a terminal:', after: COPILOT_LINES },
-  { key: 'codex', tab: 'Codex', how: 'Add to ~/.codex/config.toml, and export the token where Codex runs:' },
-  { key: 'cursor', tab: 'Cursor', how: 'Add to .cursor/mcp.json. It holds the token, so keep it out of version control.' },
-  { key: 'vscode', tab: 'VS Code', how: 'Add to .vscode/mcp.json. It holds the token, so keep it out of version control.' },
+  { key: 'claude', tab: 'Claude Code', how: PASTE },
+  { key: 'copilot', tab: 'Copilot CLI', how: PASTE, after: COPILOT_LINES },
+  { key: 'codex', tab: 'Codex', how: 'Add to ~/.codex/config.toml:' },
+  { key: 'cursor', tab: 'Grok Build', how: 'Add to ~/.cursor/mcp.json:' },
+  { key: 'vscode', tab: 'VS Code', how: 'Add to ~/.copilot/mcp-config.json, VS Code’s Copilot Global settings:' },
   { key: 'agentsMd', tab: 'AGENTS.md', how: `Add to the repo’s AGENTS.md or CLAUDE.md, so the agent uses ${BRAND} without being asked:` },
 ];
 
@@ -27,7 +30,7 @@ const SIGN_IN: { key: Exclude<keyof ConnectSetup, 'named'>; tab: string; how: st
   { key: 'claude', tab: 'Claude Code', how: 'Run in a terminal. It opens your browser to sign in.' },
   { key: 'copilot', tab: 'Copilot CLI', how: "Run in a terminal, then run /mcp auth in an interactive Copilot session to sign in. copilot -p can’t sign in this way, so give it a token below.", after: COPILOT_LINES },
   { key: 'codex', tab: 'Codex', how: 'Run in a terminal. It opens your browser to sign in.' },
-  { key: 'cursor', tab: 'Cursor', how: 'Add to ~/.cursor/mcp.json. Cursor opens your browser to sign in when it connects.' },
+  { key: 'cursor', tab: 'Grok Build', how: 'Add to ~/.cursor/mcp.json. Grok Build opens your browser to sign in when it connects.' },
   { key: 'agentsMd', tab: 'AGENTS.md', how: `Add to the repo’s AGENTS.md or CLAUDE.md, so the agent uses ${BRAND} without being asked:` },
 ];
 
@@ -102,7 +105,7 @@ const SUGGESTED = ['claude', 'copilot', 'codex', 'cursor', 'vscode', 'agent'];
 
 const INSTALL: [keyof ReturnType<typeof installLinks>, string][] = [
   ['claude', 'Add to Claude'],
-  ['cursor', 'Add to Cursor'],
+  ['cursor', 'Add to Grok Build'],
   ['vscode', 'Install in VS Code'],
   ['kiro', 'Add to Kiro'],
 ];
@@ -119,7 +122,7 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
   const joined = open ? mine.find((h) => !before.current?.includes(h)) : undefined;
   const config = useConfig().data;
   let connect = config?.connect;
-  // Cursor's settings hold only the server's name and address, which the one-click links need.
+  // Grok Build's settings hold only the server's name and address, which the one-click links need.
   const server = connect && Object.entries<{ url: string }>(JSON.parse(connect.cursor).mcpServers)[0];
   const links = server && installLinks(server[0], server[1].url);
   const create = useCreateAgent();

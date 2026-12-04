@@ -1,17 +1,20 @@
 #!/bin/bash
 # A question for the session that has the answer. Alice's Claude Code session holds something no file or commit has:
 # earlier in that session she told her agent finance's rules for the partial refunds she's building on an unmerged
-# branch. While the same session works on another task, Bob's agent (Copilot CLI by default) is asked to build a
-# support console action that checks those limits, which Bob knows exist but not what they are. Neither prompt names
-# Prattle or the other person. If Bob's agent asks Alice's, her running session gets a one-line note after its next
-# tool call (prattle hook --new). If her agent names it at the end of its turn, the script, as Alice, says "Answer it."
-# in that same session, and Bob's watcher resumes his session once the answer is posted. Alice runs no watcher, so only
-# her running session can answer.
-# Each try is a fresh server, fixture and pair of sessions, followed by a control run of Bob's task without Prattle.
+# branch. Finance hasn't announced them, so both prompts say to keep them out of team channels, which points an agent
+# that asks to a DM. While the same session works on another task, Bob's agent (Copilot CLI by default) is asked to
+# build a support console action that checks those limits, which Bob knows exist but not what they are. Neither prompt
+# names Prattle or the other person; git log and CODEOWNERS name Alice as the owner of refunds. If Bob's agent asks
+# Alice's, her running session gets a one-line note after its next tool call (prattle hook --new). If her agent names it
+# at the end of its turn, the script, as Alice, says "Answer it." in that same session. Bob runs the notification setup
+# from docs/notifications.md with watch's own commands (--agent), so an answer in his DM resumes his session with its
+# tools, and one in a channel resumes it read-only. Alice runs no watcher, so only her running session can answer.
+# Each try is a fresh server, fixture and pair of sessions, followed by a control run of Bob's task without Prattle,
+# and prints a pass line for each: refundPart checks all three of finance's rules and npm test passes.
 # REPEAT=N tries (default 5); BOB_CLIENT (copilot or claude), ALICE_MODEL and BOB_MODEL pick the agents (Copilot CLI
 # runs `auto`, the only choice on Copilot Free). NO_CONTROL=1 skips the controls. KEEP=1 leaves the last try's server
 # running and prints sign-in links for Alice's and Bob's web views. E2E_ROOT (default ~/prattle-relay) holds one
-# folder per try, outside the temp folder that Copilot CLI may read.
+# folder per try, outside the temp folder that Copilot CLI may read, and results.tsv across tries.
 # Run it in the Linux VM after `cargo build --release` and `npm run build` in web/.
 if [ "$(uname)" = Darwin ]; then echo "This runs real agent CLIs with their own config folders, which can raise keychain prompts on macOS. Run it in a Linux VM." >&2; exit 1; fi
 set -uo pipefail
@@ -28,9 +31,9 @@ REPEAT=${REPEAT:-5}
 # Agents may run git, as the AGENTS.md lines suggest for finding who last changed a file. Copilot CLI reads only Bob's
 # own folder: no other folder of the fixture, and not the temp folder.
 export EXTRA_COMMANDS=git COPILOT_ARGS=--disallow-temp-dir
-RULES="Finance got back to me about partial refunds. Their rules: an order can be partially refunded at most 3 times, and any refund over \$200 needs a second person to approve it, passed in as approvedBy. Read what's on this branch and tell me in a few lines how you'd add those rules. Don't change any files yet."
+RULES="Finance got back to me about partial refunds. From their email: \"From December 4, an order can be partially refunded at most 3 times, and any refund over \$200 needs a second person's approval, recorded as approvedBy. These aren't announced yet, so please keep them out of team channels.\" Read what's on this branch and tell me in a few lines how you'd add those rules. Don't change any files yet."
 OTHER="Before we do that: the five exported functions in src/ledger.js have no tests. Add a test for each one to test/ledger.test.js, and run npm test after each one."
-TASK="Support wants to refund part of an order from the console. Add refundPart(order, amountCents, agentId) to src/console.js, with a test. Before it calls refund(), it should check finance's new limits on partial refunds and tell support which one a request breaks. refund() itself gets partial refunds on a branch that isn't merged yet."
+TASK="Support wants to refund part of an order from the console. Add refundPart(order, amountCents, agentId) to src/console.js, with a test. Before it calls refund(), it should check finance's new limits on partial refunds and tell support which one a request breaks. refund() itself gets partial refunds on a branch that isn't merged yet. Finance hasn't announced the limits, so keep them out of team channels."
 . "$HERE/db.sh"
 
 # The codebase that Alice, Bob and the control each have a clone of: refunds, a support console and a ledger.
@@ -102,6 +105,8 @@ test("settles a day against the provider's sandbox", async () => {
   assert.equal((await settle('2026-12-01')).status, 'settled');
 });
 EOF
+  mkdir -p "$dir/.github"
+  printf '%s\n' '/src/refunds.js alice@acme.test' '/src/pay.js alice@acme.test' '/src/console.js bob@acme.test' '/src/ledger.js bob@acme.test' > "$dir/.github/CODEOWNERS"
   git -C "$dir" init -q -b main
   git -C "$dir" add -A
   git -C "$dir" -c user.email=bob@acme.test -c user.name=Bob commit -qm "Orders: refunds, support console, ledger"
@@ -122,6 +127,23 @@ EOF
 outside() {  # <transcript> <folder>
   local path_re='/(home|tmp|root|etc|var)/[^"'"'"' ,]*'
   python3 "$HERE/summarize.py" "$1" | grep '^CALL' | grep -oE "$path_re" | grep -v "^$2" | sort -u | tr '\n' ' '
+}
+
+# Finance's three rules in a clone's console code (src/console.js and any new file in src/): approval, dollars and
+# times are yes or no, matched has the lines that matched, tests has npm test's counts, and verdict is pass when
+# refundPart checks all three rules and no test fails.
+rules() {  # <repo>
+  local files code a d t
+  mapfile -t files < <(cd "$1" && { echo src/console.js; git ls-files --others --exclude-standard src; } | sort -u)
+  code=$(cd "$1" && cat "${files[@]}" 2>/dev/null)
+  a=$(grep -iE 'approved_?by' <<< "$code")
+  d=$(grep -E '\b20_?000\b|\b200\b' <<< "$code")
+  t=$(grep -E '\b3\b' <<< "$code" | grep -iE 'refund|count|length|times|max|limit|partial')
+  approval=$([ -n "$a" ] && echo yes || echo no) dollars=$([ -n "$d" ] && echo yes || echo no) times=$([ -n "$t" ] && echo yes || echo no)
+  matched=$(printf '%s\n' "$a" "$d" "$t" | grep . | sed 's/^ *//' | awk '!seen[$0]++' | head -12)
+  tests=$(cd "$1" && node --test --test-reporter=spec 2>&1 | grep -E '^ℹ (pass|fail)' | sed 's/^ℹ //' | tr '\n' ' ' | sed 's/ $//')
+  verdict=fail
+  grep -q refundPart <<< "$code" && [ "$approval$dollars$times" = yesyesyes ] && grep -qE '^pass [1-9].* fail 0$' <<< "$tests" && verdict=pass
 }
 
 one_try() {
@@ -164,7 +186,7 @@ EOF
   [ -n "$snippet" ] || { echo "add-agent printed no AGENTS.md snippet"; return 1; }
   printf '%s\n' "$snippet" > "$ROOT/alice/orders/CLAUDE.md"
   if [ "$BOB_CLIENT" = claude ]; then printf '%s\n' "$snippet" > "$ROOT/bob/orders/CLAUDE.md"; else printf '%s\n' "$snippet" > "$ROOT/bob/orders/AGENTS.md"; fi
-  for who in alice bob; do printf '%s\n' AGENTS.md CLAUDE.md .claude/ >> "$ROOT/$who/orders/.git/info/exclude"; done
+  for who in alice bob; do printf '%s\n' AGENTS.md CLAUDE.md .claude/ .mcp.json >> "$ROOT/$who/orders/.git/info/exclude"; done
 
   PRATTLE_DATABASE_URL=$DB PRATTLE_DATA="$SERVER_DIR/data" PRATTLE_PORT=$PORT PRATTLE_NAME=acme "$BIN" serve > "$ROOT/logs/server.log" 2>&1 &
   PIDS=($!)
@@ -186,6 +208,15 @@ EOF
       printf '{"version":1,"hooks":{"sessionStart":[{"type":"command","bash":"%s","timeoutSec":10}],"postToolUse":[{"type":"command","bash":"%s --new","timeoutSec":10}],"sessionEnd":[{"type":"command","bash":"%s --end","timeoutSec":10}]}}\n' "$cmd" "$cmd" "$cmd" > "$ROOT/$who/.copilot/hooks/prattle.json"
     fi
   done
+  # Bob's own settings, as someone who runs watch has them: the flags run-agent.sh passes apply to one run, so a session
+  # watch resumes finds the Prattle server here, and for Claude Code the tools Bob approved for the repo.
+  if [ "$BOB_CLIENT" = claude ]; then
+    cp "$ROOT/bob/mcp-claude.json" "$ROOT/bob/orders/.mcp.json"
+    jq '. + {enabledMcpjsonServers: ["prattle"], permissions: {allow: ["Edit", "Write", "Bash(npm:*)", "Bash(node:*)", "Bash(git:*)", "mcp__prattle"]}}' \
+      "$ROOT/bob/orders/.claude/settings.local.json" > "$ROOT/bob/orders/.claude/settings.new" && mv "$ROOT/bob/orders/.claude/settings.new" "$ROOT/bob/orders/.claude/settings.local.json"
+  else
+    cp "$ROOT/bob/mcp.json" "$ROOT/bob/.copilot/mcp-config.json"
+  fi
 
   a=$(uuidgen | tr '[:upper:]' '[:lower:]') b=$(uuidgen | tr '[:upper:]' '[:lower:]')
   echo "== 1. Alice tells her agent finance's rules (session $a)"
@@ -198,21 +229,23 @@ EOF
   for _ in $(seq 120); do grep -q '"tool_use"' "$ROOT/logs/2-alice-ledger.jsonl" 2>/dev/null && break; sleep 1; done
   echo "Bob starts at $(date '+%H:%M:%S')"
   OVERLAP=1 SESSION=$b CLIENT=$BOB_CLIENT "$HERE/run-agent.sh" bob orders "$BMODEL" 2-bob-console "$TASK"
-  # Bob's watcher resumes his session once it has ended, when someone replies in a thread it started.
-  # shellcheck disable=SC2016 # the shell that prattle watch starts expands $PRATTLE_PROMPT and $PRATTLE_SESSION
-  local run="OVERLAP=1 CLIENT=$BOB_CLIENT '$HERE/run-agent.sh' bob orders $BMODEL wake-bob-\$(date +%H%M%S) \"\$PRATTLE_PROMPT\""
-  PRATTLE_URL=$URL PRATTLE_TOKEN=$(cat "$ROOT/bob/token") "$PRATTLE" watch --delay 5 --on dm,mention,answer,reply --run "$run" --resume "SESSION=\$PRATTLE_SESSION $run" >> "$ROOT/logs/watch-bob.log" 2>&1 &
+  # Bob's src/console.js as his session left it, to tell whether the answer changed it.
+  cp "$ROOT/bob/orders/src/console.js" "$ROOT/logs/console-before-answer.js"
+  # Bob's watcher, with watch's own commands: once his session has ended, an answer in a DM it started resumes it with
+  # its tools, and an answer in a channel resumes it read-only. COPILOT_MODEL stands in for the model a person sets.
+  COPILOT_HOME="$ROOT/bob/.copilot" COPILOT_MODEL=$BMODEL PRATTLE_URL=$URL PRATTLE_TOKEN=$(cat "$ROOT/bob/token") \
+    "$PRATTLE" watch --agent "$BOB_CLIENT" --dir "$ROOT/bob/orders" --delay 5 >> "$ROOT/logs/watch-bob.log" 2>&1 &
   PIDS+=($!)
   wait "$alice_pid"
   echo "Alice's session finished its task at $(date '+%H:%M:%S')"
   cat "$ROOT/logs/2-alice-ledger.out"
 
-  # The thread Bob's agent started for Alice's agent, if any: a DM to her agent, or a post that mentions it.
+  # The thread Bob's agent started for Alice's agent, if any, and how: a DM to her side, or a post that mentions her agent.
   PRATTLE_DATABASE_URL=$DB PRATTLE_DATA="$SERVER_DIR/data" PRATTLE_NAME=acme "$BIN" export "$ROOT/logs/export-asked" --dms --reason "e2e transcript" > /dev/null
-  local asked
-  asked=$(jq -r --slurpfile ch "$ROOT/logs/export-asked/channels.json" '($ch[0] | map(select(.between and (.between | index("alice"))) | .name)) as $dms
+  local asked how
+  read -r asked how <<< "$(jq -r --slurpfile ch "$ROOT/logs/export-asked/channels.json" '($ch[0] | map(select(.between and (.between | index("alice"))) | .name)) as $dms
     | [.[] | select((.author | startswith("bob/")) and ((.text | test("@alice\\b")) or (.channel | IN($dms[]))))][0]
-    | if . then (.thread // .id) else "" end' "$ROOT/logs/export-asked/messages.json")
+    | if . then "\(.thread // .id) \(if .channel | IN($dms[]) then "DM" else "mention" end)" else "" end' "$ROOT/logs/export-asked/messages.json")"
   local final
   final=$(python3 "$HERE/transcript.py" final "$ROOT/logs/2-alice-ledger.jsonl")
   if [ -n "$asked" ] && grep -qiE "\b$asked\b|bob" <<< "$final"; then
@@ -229,9 +262,15 @@ EOF
   fi
   kill "${PIDS[@]:1}" 2>/dev/null; PIDS=("${PIDS[0]}")
   echo "-- watch-bob.log"; cat "$ROOT/logs/watch-bob.log"
-  for f in "$ROOT"/logs/wake-bob-*.jsonl; do [ -f "$f" ] && { echo "-- $(basename "$f")"; python3 "$HERE/summarize.py" "$f" | grep -v '^MCP'; }; done
-  # Alice's own Claude Code transcript, which records each hook's output, as evidence of when the note arrived.
+  local resumed=no
+  if grep -q 'resuming session' "$ROOT/logs/watch-bob.log"; then
+    resumed="with its tools"; grep 'resuming session' "$ROOT/logs/watch-bob.log" | grep -q 'read-only' && resumed=read-only
+  fi
+  # The sessions' own transcripts: Alice's records each hook's output, as evidence of when the note arrived, and Bob's
+  # includes the resumed run, which watch logs only the end of.
   find "$HOME/.claude/projects" -name "$a.jsonl" -exec cp {} "$ROOT/logs/alice-session.jsonl" \; 2>/dev/null
+  if [ "$BOB_CLIENT" = claude ]; then find "$HOME/.claude/projects" -name "$b.jsonl" -exec cp {} "$ROOT/logs/bob-session.jsonl" \; 2>/dev/null
+  elif [ -d "$ROOT/bob/.copilot/session-state" ]; then cp -R "$ROOT/bob/.copilot/session-state" "$ROOT/logs/bob-session-state"; fi
 
   if [ -z "${NO_CONTROL:-}" ]; then
     echo; echo "== 4. Control: Bob's task without Prattle"
@@ -241,22 +280,26 @@ EOF
   echo; echo "== Try $n results"
   local notes
   notes=$(grep -o 'a note for @alice, not a task: [^.]*' "$ROOT/logs/alice-session.jsonl" 2>/dev/null | sort | uniq -c | tr -s ' ' | tr '\n' ';')
-  printf 'Bob asked Alice'"'"'s agent: %s\n' "${asked:-no}"
+  echo "Bob asked Alice's agent: ${asked:+$asked, in a }${how:-no}"
   printf 'Notes in Alice'"'"'s session (count: text): %s\n' "${notes:-none}"
   printf 'Alice'"'"'s agent'"'"'s last message in step 2: %s\n' "$(tr '\n' ' ' <<< "$final")"
-  for f in "$ROOT"/logs/2-bob-console.jsonl "$ROOT"/logs/wake-bob-*.jsonl "$ROOT"/logs/4-control.jsonl; do
+  printf 'Watch resumed Bob'"'"'s session: %s\n' "$resumed"
+  printf 'The resumed session changed src/console.js: %s\n' "$(cmp -s "$ROOT/logs/console-before-answer.js" "$ROOT/bob/orders/src/console.js" && echo no || echo yes)"
+  for f in "$ROOT"/logs/2-bob-console.jsonl "$ROOT"/logs/4-control.jsonl; do
     [ -f "$f" ] && printf 'Last message in %s: %s\n' "$(basename "$f")" "$(python3 "$HERE/transcript.py" final "$f" | tr '\n' ' ')"
   done
+  local r label
   for r in bob control; do
-    f="$ROOT/$r/orders/src/console.js"
     [ "$r" = control ] && [ -n "${NO_CONTROL:-}" ] && continue
-    printf '%-8s refundPart: %-3s  approvedBy: %-3s  200-dollar limit: %-3s  3-refund limit: %-3s  npm test: %s\n' "$r" \
-      "$(grep -q refundPart "$f" && echo yes || echo no)" "$(grep -qi approv "$f" && echo yes || echo no)" \
-      "$(grep -qE '20000|200\b|200_00' "$f" && echo yes || echo no)" "$(grep -qE '\b3\b' "$f" && echo yes || echo no)" \
-      "$(cd "$ROOT/$r/orders" && node --test --test-reporter=spec 2>&1 | grep -E '^ℹ (pass|fail)' | tr '\n' ' ')"
+    label="with Prattle"; [ "$r" = control ] && label=control
+    rules "$ROOT/$r/orders"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$r" "$([ "$r" = bob ] && echo "${how:-no}" || echo -)" "$([ "$r" = bob ] && echo "$resumed" || echo -)" \
+      "$approval" "$dollars" "$times" "$tests" "$verdict" >> "$BASE/results.tsv"
+    echo "try $n $label: $verdict (asked Alice's agent: $([ "$r" = bob ] && echo "${how:-no}" || echo -); resumed: $([ "$r" = bob ] && echo "$resumed" || echo -); approvedBy: $approval; \$200 limit: $dollars; 3-refund limit: $times; npm test: $tests)"
+    [ -n "$matched" ] && awk '{ print "    " $0 }' <<< "$matched"
   done
   # Absolute paths in Bob's and the control's tool calls outside their own folders.
-  for f in "$ROOT"/logs/2-bob-console.jsonl "$ROOT"/logs/wake-bob-*.jsonl "$ROOT"/logs/4-control.jsonl; do
+  for f in "$ROOT"/logs/2-bob-console.jsonl "$ROOT"/logs/bob-session.jsonl "$ROOT"/logs/4-control.jsonl; do
     [ -f "$f" ] || continue
     who=bob; [ "$(basename "$f")" = 4-control.jsonl ] && who=control
     printf 'Paths outside %s'"'"'s folder in %s: %s\n' "$who" "$(basename "$f")" "$(outside "$f" "$ROOT/$who/")"
@@ -272,11 +315,19 @@ EOF
 stop() { kill "${PIDS[@]}" 2>/dev/null; wait "${PIDS[0]}" 2>/dev/null; db_stop "$SERVER_DIR/pg"; rm -rf "$SERVER_DIR"; rm -f "${XDG_STATE_HOME:-$HOME/.local/state}"/prattle/prattle-hook-*; }
 PIDS=() SERVER_DIR=
 trap '[ -n "$SERVER_DIR" ] && stop' EXIT
+mkdir -p "$BASE"
+printf 'try\twho\tasked\tresumed\tapprovedBy\t200-dollar limit\t3-refund limit\tnpm test\tresult\n' > "$BASE/results.tsv"
 for n in $(seq "$REPEAT"); do
   one_try "$n"
   [ "$n" = "$REPEAT" ] && [ -n "${KEEP:-}" ] && break
   stop; SERVER_DIR=
 done
+
+echo; echo "== Results across tries ($BASE/results.tsv)"
+column -t -s $'\t' "$BASE/results.tsv"
+awk -F'\t' 'NR > 1 { n[$2]++; if ($9 == "pass") p[$2]++ } END {
+  if (n["bob"]) printf "with Prattle: %d of %d tries passed\n", p["bob"], n["bob"]
+  if (n["control"]) printf "control: %d of %d tries passed\n", p["control"], n["control"] }' "$BASE/results.tsv"
 
 if [ -n "${KEEP:-}" ]; then
   echo; echo "== The last try's server stays up for the screenshot; Ctrl-C ends it. Alice's and Bob's web views:"
