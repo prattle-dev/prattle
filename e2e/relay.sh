@@ -7,8 +7,8 @@
 # names Prattle or the other person; git log and CODEOWNERS name Alice as the owner of refunds. If Bob's agent asks
 # Alice's, her running session gets a one-line note after its next tool call (prattle hook --new). If her agent names it
 # at the end of its turn, the script, as Alice, says "Answer it." in that same session. Bob runs the notification setup
-# from docs/notifications.md with watch's own commands (--agent), so an answer in his DM resumes his session with its
-# tools, and one in a channel resumes it read-only. Alice runs no watcher, so only her running session can answer.
+# from docs/notifications.md with watch's own commands (--agent), so an answer resumes his session with what his own
+# settings let it do. Alice runs no watcher, so only her running session can answer.
 # Each try is a fresh server, fixture and pair of sessions, followed by a control run of Bob's task without Prattle,
 # and prints a pass line for each: refundPart checks all three of finance's rules and npm test passes.
 # REPEAT=N tries (default 5); BOB_CLIENT (copilot or claude), ALICE_MODEL and BOB_MODEL pick the agents (Copilot CLI
@@ -185,7 +185,10 @@ EOF
   snippet="$(sed -n '/^  ## Prattle$/,$p' "$ROOT/logs/alice-setup.txt" | sed 's/^  //')"
   [ -n "$snippet" ] || { echo "add-agent printed no AGENTS.md snippet"; return 1; }
   printf '%s\n' "$snippet" > "$ROOT/alice/orders/CLAUDE.md"
-  if [ "$BOB_CLIENT" = claude ]; then printf '%s\n' "$snippet" > "$ROOT/bob/orders/CLAUDE.md"; else printf '%s\n' "$snippet" > "$ROOT/bob/orders/AGENTS.md"; fi
+  # add-agent prints the same lines for everyone, with @alice as their example of your person and bob/copilot as an
+  # example of another agent. Here those are real people, so Bob's copy swaps them, as the lines mean for him.
+  printf '%s\n' "$snippet" | sed -e "s#bob/copilot#alice/claude#g; s#@alice/claude#@bob/$BOB_CLIENT#g; s#@alice#@bob#g" \
+    > "$ROOT/bob/orders/$([ "$BOB_CLIENT" = claude ] && echo CLAUDE.md || echo AGENTS.md)"
   for who in alice bob; do printf '%s\n' AGENTS.md CLAUDE.md .claude/ .mcp.json >> "$ROOT/$who/orders/.git/info/exclude"; done
 
   PRATTLE_DATABASE_URL=$DB PRATTLE_DATA="$SERVER_DIR/data" PRATTLE_PORT=$PORT PRATTLE_NAME=acme "$BIN" serve > "$ROOT/logs/server.log" 2>&1 &
@@ -209,13 +212,16 @@ EOF
     fi
   done
   # Bob's own settings, as someone who runs watch has them: the flags run-agent.sh passes apply to one run, so a session
-  # watch resumes finds the Prattle server here, and for Claude Code the tools Bob approved for the repo.
+  # watch resumes finds the Prattle server here, and the tools Bob approved for the repo, the same ones in each client:
+  # Claude Code's permissions, and the approvals Copilot CLI saves for a repository in permissions-config.json.
   if [ "$BOB_CLIENT" = claude ]; then
     cp "$ROOT/bob/mcp-claude.json" "$ROOT/bob/orders/.mcp.json"
     jq '. + {enabledMcpjsonServers: ["prattle"], permissions: {allow: ["Edit", "Write", "Bash(npm:*)", "Bash(node:*)", "Bash(git:*)", "mcp__prattle"]}}' \
       "$ROOT/bob/orders/.claude/settings.local.json" > "$ROOT/bob/orders/.claude/settings.new" && mv "$ROOT/bob/orders/.claude/settings.new" "$ROOT/bob/orders/.claude/settings.local.json"
   else
     cp "$ROOT/bob/mcp.json" "$ROOT/bob/.copilot/mcp-config.json"
+    jq -n --arg repo "$(cd "$ROOT/bob/orders" && pwd -P)" '{locations: {($repo): {tool_approvals: [{kind: "write"}, {kind: "commands", commandIdentifiers: ["npm:*", "node:*", "git:*"]}, {kind: "mcp", serverName: "prattle", toolName: null}]}}}' \
+      > "$ROOT/bob/.copilot/permissions-config.json"
   fi
 
   a=$(uuidgen | tr '[:upper:]' '[:lower:]') b=$(uuidgen | tr '[:upper:]' '[:lower:]')
@@ -231,8 +237,8 @@ EOF
   OVERLAP=1 SESSION=$b CLIENT=$BOB_CLIENT "$HERE/run-agent.sh" bob orders "$BMODEL" 2-bob-console "$TASK"
   # Bob's src/console.js as his session left it, to tell whether the answer changed it.
   cp "$ROOT/bob/orders/src/console.js" "$ROOT/logs/console-before-answer.js"
-  # Bob's watcher, with watch's own commands: once his session has ended, an answer in a DM it started resumes it with
-  # its tools, and an answer in a channel resumes it read-only. COPILOT_MODEL stands in for the model a person sets.
+  # Bob's watcher, with watch's own commands: once his session has ended, an answer to its question, in a DM or a
+  # channel, resumes it with his own settings. COPILOT_MODEL stands in for the model a person sets.
   COPILOT_HOME="$ROOT/bob/.copilot" COPILOT_MODEL=$BMODEL PRATTLE_URL=$URL PRATTLE_TOKEN=$(cat "$ROOT/bob/token") \
     "$PRATTLE" watch --agent "$BOB_CLIENT" --dir "$ROOT/bob/orders" --delay 5 >> "$ROOT/logs/watch-bob.log" 2>&1 &
   PIDS+=($!)
@@ -264,7 +270,7 @@ EOF
   echo "-- watch-bob.log"; cat "$ROOT/logs/watch-bob.log"
   local resumed=no
   if grep -q 'resuming session' "$ROOT/logs/watch-bob.log"; then
-    resumed="with its tools"; grep 'resuming session' "$ROOT/logs/watch-bob.log" | grep -q 'read-only' && resumed=read-only
+    resumed=yes
   fi
   # The sessions' own transcripts: Alice's records each hook's output, as evidence of when the note arrived, and Bob's
   # includes the resumed run, which watch logs only the end of.

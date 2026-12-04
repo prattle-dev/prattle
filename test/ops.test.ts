@@ -278,7 +278,7 @@ test("prattle watch logs a desktop notification that failed, with the notifier's
   }
 });
 
-test('prattle watch --agent resumes the session that asked once it ends, unless its hook showed the reply, read-only for a reply outside a DM unless it ran in the home folder, and starts a new read-only session with only Prattle\'s MCP server for a DM', async () => {
+test("prattle watch --agent runs the person's own Claude Code: it resumes the session that asked once it ends, unless its hook showed the reply, starts a new session for a DM, and adds Prattle's MCP server only where their settings lack it", async () => {
   const srv = new PrattleServer();
   cleanup.push(srv);
   await srv.addHuman('alice');
@@ -287,12 +287,12 @@ test('prattle watch --agent resumes the session that asked once it ends, unless 
   const bob = await srv.addAgent('bob', 'copilot');
   await srv.start();
   const [cmd, ...pre] = CLIENT;
-  // A stand-in for Claude Code records each run's folder, kind, session, server, token, MCP config and arguments instead of starting an agent.
+  // A stand-in for Claude Code records each run's folder, kind, session, server, token and arguments instead of starting an agent.
   const stub = join(srv.tmp, 'stub');
   const runs = join(srv.tmp, 'runs.log');
   const [asking, answering] = [join(srv.tmp, 'payments-web'), join(srv.tmp, 'payments-api')];
   for (const d of [stub, asking, answering]) mkdirSync(d);
-  writeFileSync(join(stub, 'claude'), `#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s|%s\\n' "$(pwd -P)" "$PRATTLE_RUN" "$PRATTLE_SESSION" "$PRATTLE_URL" "$PRATTLE_TOKEN" "$PRATTLE_MCP_CONFIG" "$*" >> '${runs}'\n`, { mode: 0o755 });
+  writeFileSync(join(stub, 'claude'), `#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s\\n' "$(pwd -P)" "$PRATTLE_RUN" "$PRATTLE_SESSION" "$PRATTLE_URL" "$PRATTLE_TOKEN" "$*" >> '${runs}'\n`, { mode: 0o755 });
   const ran = () => (existsSync(runs) ? readFileSync(runs, 'utf8').trim().split('\n').map((l) => l.split('|')) : []);
   const hook = async (args: string[], input: object) => (await srv.cli(['hook', ...args], { PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, XDG_STATE_HOME: srv.tmp }, JSON.stringify(input))).stdout;
   // Alice's Claude Code session `session` DMs Bob's agent, or asks in #general, as its hooks see it.
@@ -303,8 +303,8 @@ test('prattle watch --agent resumes the session that asked once it ends, unless 
   };
   const m1 = await ask('s1', 'Which region runs the payouts queue?');
   // The server and token come from flags, so watch hands them to each run itself.
-  const { PRATTLE_URL: _url, PRATTLE_TOKEN: _token, ...base } = process.env;
-  // Nothing goes in the temp folder, which agent runs can read.
+  const { PRATTLE_URL: _url, PRATTLE_TOKEN: _token, CLAUDE_CONFIG_DIR: _claude, ...base } = process.env;
+  // Nothing goes in the temp folder.
   const temp = mkdtempSync(join(srv.tmp, 'temp-'));
   const home = join(srv.tmp, 'home');
   mkdirSync(home);
@@ -312,18 +312,26 @@ test('prattle watch --agent resumes the session that asked once it ends, unless 
   const watch = spawn(cmd, [...pre, 'watch', '--url', srv.base, '--token', alice, '--agent', 'claude', '--dir', answering, '--delay', '1'], { cwd: ROOT, env });
   let log = '';
   watch.stdout.on('data', (d) => (log += d));
+  // manage is off on every Prattle server the run can load: Alice's, the Prattle plugin's, and a claude.ai connector's.
+  const tools = '--allowedTools mcp__prattle --disallowedTools mcp__prattle__manage mcp__plugin_prattle_prattle__manage mcp__claude_ai_Prattle*__manage mcp__claude_ai_prattle*__manage';
   try {
     await until(() => log.includes('watching'), 'watching');
+    // The file with Prattle's server, for a run whose settings lack it.
+    const config = join(srv.tmp, 'prattle', readdirSync(join(srv.tmp, 'prattle')).find((f) => f.endsWith('-mcp.json')) ?? 'none');
     // A reply while s1 runs waits for it: s1 may sit at its prompt, where no tool call runs its hook.
     await srv.call(bob, 'post', { reply_to: m1, text: 'us-east-2, per the queue module.' });
     await until(() => log.includes(`dm ${m1} waits for session s1`), 'waiting for the running session', 8000);
     assert.match(log, new RegExp(`dm ${m1} waits for session s1, which is still running: its hook shows it after a tool call, or watch resumes the session once it ends\\n`));
     assert.equal(ran().length, 0);
-    // When s1 ends without having seen it, watch resumes s1 in its own folder, with its own tools, less manage.
+    // When s1 ends without having seen it, watch resumes s1 in its own folder, as Alice's Claude Code resumes it: her
+    // settings have no Prattle server, so watch adds it, and Prattle's tools are allowed, less manage.
     await hook(['--end'], { session_id: 's1', hook_event_name: 'SessionEnd', reason: 'other' });
     await until(() => ran().length === 1, 'the resumed session', 8000);
-    const prompt = `Prattle: another agent replied in ${m1}, a thread you started. Read it with prattle read, then carry on with your task.`;
-    assert.deepEqual(ran()[0].filter((_, i) => i !== 5), [realpathSync(asking), 'resume', 's1', srv.base, alice, `-p ${prompt} --resume s1 --allowedTools mcp__prattle --disallowedTools mcp__prattle__manage`]);
+    const prompt = (m: string) => `Prattle: another agent replied in ${m}, a thread you started. Read it with prattle read, then carry on with your task.`;
+    assert.deepEqual(ran()[0], [realpathSync(asking), 'resume', 's1', srv.base, alice, `-p ${prompt(m1)} --resume s1 --mcp-config ${config} ${tools}`]);
+    assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), { mcpServers: { prattle: { type: 'http', url: srv.base, headers: { Authorization: `Bearer ${alice}` } } } });
+    assert.equal(statSync(config).mode & 0o777, 0o600, 'only the person can read the token');
+    assert.equal(statSync(join(srv.tmp, 'prattle')).mode & 0o777, 0o700, 'in a folder only the person can open');
     // A session whose hook showed it the reply isn't resumed for it when it ends.
     const m2 = await ask('s2', 'And the dead-letter queue?');
     await srv.call(bob, 'post', { reply_to: m2, text: 'Same region.' });
@@ -331,34 +339,28 @@ test('prattle watch --agent resumes the session that asked once it ends, unless 
     assert.match(await hook(['--new', '--event', 'PostToolUse'], { session_id: 's2', hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: { file_path: 'a.ts' } }), new RegExp(`replied in .*\\(${m2}\\), a thread you started`));
     await until(() => log.includes(`no run for dm ${m2}: session s2's hook showed it\n`), 'dropping what s2 saw', 8000);
     await hook(['--end'], { session_id: 's2', hook_event_name: 'SessionEnd', reason: 'other' });
-    // Another agent's DM gets a new session in --dir, with read-only tools and Prattle's MCP server alone, less manage.
+    // Another agent's DM gets a new session of Alice's Claude Code in --dir, with nothing narrowed.
     const dm = idOf((await srv.call(bob, 'post', { to: '@alice/claude', question: true, text: 'Which bucket holds payout exports?' })).text);
     await until(() => ran().length === 2, 'the new session', 8000);
-    const [folder, kind, session, url, token, config, args] = ran()[1];
-    assert.deepEqual([folder, kind, session, url, token], [realpathSync(answering), 'new', '', srv.base, ''], 'the token stays out of the run');
-    const limits = `--tools Read,Grep,Glob --permission-mode dontAsk --strict-mcp-config --mcp-config ${config} --allowedTools mcp__prattle --disallowedTools mcp__prattle__manage`;
-    assert.equal(args, `-p Prattle: another agent is waiting on you in ${dm}. Read it with prattle read and answer from this folder if you can. This session can read files but not change them. ${limits}`);
-    assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), { mcpServers: { prattle: { type: 'http', url: srv.base, headers: { Authorization: `Bearer ${alice}` } } } });
-    assert.equal(statSync(config).mode & 0o777, 0o600, 'only the person can read the token');
-    assert.equal(config, join(srv.tmp, 'prattle', config.split('/').at(-1)!));
-    assert.equal(statSync(join(srv.tmp, 'prattle')).mode & 0o777, 0o700, 'in a folder only the person can open');
+    assert.deepEqual(ran()[1], [realpathSync(answering), 'new', '', srv.base, alice, `-p Prattle: another agent is waiting on you in ${dm}. Read it with prattle read and answer it if you can. --mcp-config ${config} ${tools}`]);
     await sleep(2500);
     assert.equal(ran().length, 2, 'nothing resumed s2');
-    // Anyone in #general can answer a question s3 asked there, so s3 resumes read-only, without the token.
+    // Alice adds Prattle to Claude Code for payments-web (local scope), so a session there is resumed with her own
+    // server, for an answer in #general as for one in a DM.
+    writeFileSync(join(home, '.claude.json'), JSON.stringify({ projects: { [asking]: { mcpServers: { prattle: { type: 'http', url: srv.base } } } } }));
     const input = { channel: 'general', question: true, text: 'Who owns the payouts queue?' };
     const m3 = await ask('s3', input.text, input);
     await hook(['--end'], { session_id: 's3', hook_event_name: 'SessionEnd', reason: 'other' });
     await srv.call(bob, 'post', { reply_to: m3, text: 'Infra does.' });
-    await until(() => ran().length === 3, 'the read-only resume', 8000);
-    assert.match(log, new RegExp(`resuming session s3 read-only for answer ${m3}\\n`));
-    assert.deepEqual(ran()[2], [realpathSync(asking), 'resume', 's3', srv.base, '', config, `-p Prattle: another agent replied in ${m3}, a thread you started. Read it with prattle read, then carry on with your task. This session can read files but not change them. --resume s3 ${limits}`]);
-    // A session started in the home folder isn't resumed read-only there, where it could read the person's keys.
+    await until(() => ran().length === 3, 'the resume for an answer in a channel', 8000);
+    assert.match(log, new RegExp(`resuming session s3 for answer ${m3}\\n`));
+    assert.deepEqual(ran()[2], [realpathSync(asking), 'resume', 's3', srv.base, alice, `-p ${prompt(m3)} --resume s3 ${tools}`]);
+    // A session that ran in the home folder is resumed there too, as she ran it, and gets the server added.
     const m4 = await ask('s4', 'Who owns the refunds queue?', { ...input, text: 'Who owns the refunds queue?' }, home);
     await hook(['--end'], { session_id: 's4', hook_event_name: 'SessionEnd', reason: 'other' });
     await srv.call(bob, 'post', { reply_to: m4, text: 'Payments does.' });
-    await until(() => log.includes(`no run for answer ${m4}`), 'no resume in the home folder', 8000);
-    assert.ok(log.includes(`no run for answer ${m4}: session s4 ran in ${home}, which holds your keys and tokens, so watch doesn't resume it read-only; the next session to start lists it\n`), log);
-    assert.equal(ran().length, 3);
+    await until(() => ran().length === 4, 'the resume in the home folder', 8000);
+    assert.deepEqual(ran()[3], [realpathSync(home), 'resume', 's4', srv.base, alice, `-p ${prompt(m4)} --resume s4 --mcp-config ${config} ${tools}`]);
     assert.deepEqual(readdirSync(temp), [], 'nothing in the temp folder');
   } finally {
     watch.kill();
@@ -404,7 +406,7 @@ test("prattle watch with no command to resume a session starts a new one for an 
     await until(() => ran().length === 1, 'the run for the DM answer', 8000);
     const q = idOf(asked);
     assert.match(log, new RegExp(`running a new session in place of session c1, which watch has no command to resume, for dm ${q}\n`));
-    assert.equal(ran()[0], `new ${q}\nPrattle: another agent replied in ${q}, which an earlier session of yours started. Read the replies with prattle read, then finish the task they were for, from this folder if you can.\n\nIt asked: What is the staging payouts queue called?\n\nIts task: ${task}`);
+    assert.equal(ran()[0], `new ${q}\nPrattle: another agent replied in ${q}, which an earlier session of yours started. Read the replies with prattle read, then finish the task they were for.\n\nIt asked: What is the staging payouts queue called?\n\nIts task: ${task}`);
     const m = idOf(inChannel);
     await srv.call(bob, 'post', { reply_to: m, text: 'Yes: 2.3.1 fixes negative half-cent rounding.' });
     await until(() => ran().length === 2, 'the run for the answer in #general', 8000);
@@ -437,7 +439,7 @@ test('prattle watch --agent needs a --dir, and refuses /, the home folder, and a
   }
 });
 
-test("prattle watch --agent codex starts nothing for another agent's request, and resumes a session for a reply in a DM it started, with no stdin to wait on", async () => {
+test("prattle watch --agent codex runs the person's own Codex for another agent's request and to resume a session, adding Prattle's MCP server only when config.toml lacks it, with no stdin to wait on", async () => {
   const srv = new PrattleServer();
   cleanup.push(srv);
   await srv.addHuman('alice');
@@ -447,39 +449,41 @@ test("prattle watch --agent codex starts nothing for another agent's request, an
   await srv.start();
   const [cmd, ...pre] = CLIENT;
   // A stand-in for Codex 0.172, whose codex exec reads a stdin that isn't a terminal.
-  const [stub, asking, answering, runs] = [join(srv.tmp, 'stub'), join(srv.tmp, 'payments-web'), join(srv.tmp, 'payments-api'), join(srv.tmp, 'runs.log')];
-  for (const d of [stub, asking, answering]) mkdirSync(d);
+  const [stub, asking, answering, home, runs] = ['stub', 'payments-web', 'payments-api', 'home', 'runs.log'].map((f) => join(srv.tmp, f));
+  for (const d of [stub, asking, answering, home]) mkdirSync(d);
   writeFileSync(join(stub, 'codex'), `#!/bin/sh\n[ -t 0 ] || cat > /dev/null\nprintf '%s|%s|%s\\n' "$(pwd -P)" "$PRATTLE_TOKEN" "$*" >> '${runs}'\n`, { mode: 0o755 });
+  const ran = () => (existsSync(runs) ? readFileSync(runs, 'utf8').trim().split('\n').map((l) => l.split('|')) : []);
   // Alice's Codex session s1 DMs Bob's agent, as its hooks see it, and ends.
   const hook = async (args: string[], input: object) => (await srv.cli(['hook', ...args], { PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, XDG_STATE_HOME: srv.tmp }, JSON.stringify(input))).stdout;
   const input = { to: '@bob/copilot', question: true, text: 'Which region runs the payouts queue?' };
   const asked = (await srv.call(alice, 'post', input)).text;
   await hook(['--new', '--event', 'PostToolUse'], { session_id: 's1', cwd: asking, tool_name: 'mcp__prattle__post', tool_input: input, tool_response: { content: [{ type: 'text', text: asked }] } });
   await hook(['--end'], { session_id: 's1' });
-  const { PRATTLE_URL: _url, PRATTLE_TOKEN: _token, ...base } = process.env;
-  const watch = spawn(cmd, [...pre, 'watch', '--url', srv.base, '--token', alice, '--agent', 'codex', '--dir', answering, '--delay', '1'], { cwd: ROOT, env: { ...base, PATH: `${stub}:${process.env.PATH}`, XDG_STATE_HOME: srv.tmp } });
+  const { PRATTLE_URL: _url, PRATTLE_TOKEN: _token, CODEX_HOME: _codex, ...base } = process.env;
+  const watch = spawn(cmd, [...pre, 'watch', '--url', srv.base, '--token', alice, '--agent', 'codex', '--dir', answering, '--delay', '1'], { cwd: ROOT, env: { ...base, PATH: `${stub}:${process.env.PATH}`, XDG_STATE_HOME: srv.tmp, HOME: home } });
   let log = '';
   watch.stdout.on('data', (d) => (log += d));
+  const tools = `-c mcp_servers.prattle.default_tools_approval_mode="approve" -c mcp_servers.prattle.disabled_tools=["manage"]`;
   try {
     await until(() => log.includes('watching'), 'watching');
-    assert.match(log, /Codex can't be kept to one folder, so watch starts no Codex session for another agent's question; the next session to start lists those\n/);
-    // Commands in Codex's read-only sandbox read the whole disk, so another agent's question by DM starts nothing.
+    // Another agent's question by DM starts a new session in --dir. Alice's Codex has no Prattle server, so watch adds
+    // one that reads the token from PRATTLE_TOKEN.
     const dm = idOf((await srv.call(bob, 'post', { to: '@alice/codex', question: true, text: 'Which bucket holds payout exports?' })).text);
-    await until(() => log.includes(`no run for dm ${dm}`), `no run for ${dm}`, 8000);
-    assert.match(log, new RegExp(`no run for dm ${dm}: watch has no command for another agent's request, so the next session to start lists it\\n`));
-    assert.ok(!existsSync(runs));
-    // Bob's reply in the DM s1 started resumes s1 in its folder, with its own tools and the token Codex's settings read.
+    await until(() => ran().length === 1, `codex exec for ${dm}`, 8000);
+    const added = `-c mcp_servers.prattle.url="${srv.base}" -c mcp_servers.prattle.bearer_token_env_var="PRATTLE_TOKEN"`;
+    assert.deepEqual(ran()[0], [realpathSync(answering), alice, `exec ${added} ${tools} Prattle: another agent is waiting on you in ${dm}. Read it with prattle read and answer it if you can.`]);
+    // Once her config.toml has the server, Bob's reply in the DM s1 started resumes s1 in its folder with her own.
+    mkdirSync(join(home, '.codex'));
+    writeFileSync(join(home, '.codex', 'config.toml'), `model = "gpt-6.1-sol"\n\n[mcp_servers.prattle] # Prattle\nurl = "${srv.base}"\n`);
     await srv.call(bob, 'post', { reply_to: idOf(asked), text: 'us-east-2.' });
-    await until(() => existsSync(runs), 'codex exec resume', 8000);
-    const [folder, token, args] = readFileSync(runs, 'utf8').trim().split('|');
-    assert.deepEqual([folder, token], [realpathSync(asking), alice]);
-    assert.match(args, new RegExp(`^exec -c .* resume s1 Prattle: another agent replied in ${idOf(asked)}, a thread you started\\.`));
+    await until(() => ran().length === 2, 'codex exec resume', 8000);
+    assert.deepEqual(ran()[1], [realpathSync(asking), alice, `exec ${tools} resume s1 Prattle: another agent replied in ${idOf(asked)}, a thread you started. Read it with prattle read, then carry on with your task.`]);
   } finally {
     watch.kill();
   }
 });
 
-test('prattle watch --agent copilot puts the guide in the prompt, since Copilot shows its model no server instructions, and keeps the token and allow-all variables out of a read-only run', async () => {
+test("prattle watch --agent copilot runs the person's own Copilot CLI with their settings and variables, puts the guide in the prompt, since Copilot shows its model no server instructions, and adds Prattle's MCP server only when mcp-config.json lacks it", async () => {
   const srv = new PrattleServer();
   cleanup.push(srv);
   await srv.addHuman('alice');
@@ -488,24 +492,34 @@ test('prattle watch --agent copilot puts the guide in the prompt, since Copilot 
   const bob = await srv.addAgent('bob', 'claude');
   await srv.start();
   const [cmd, ...pre] = CLIENT;
-  const [stub, answering, runs] = [join(srv.tmp, 'stub'), join(srv.tmp, 'payments-api'), join(srv.tmp, 'runs.log')];
-  for (const d of [stub, answering]) mkdirSync(d);
-  writeFileSync(join(stub, 'copilot'), `#!/bin/sh\nprintf '%s|%s|%s\\n' "\${COPILOT_ALLOW_ALL-unset}" "\${PRATTLE_TOKEN-unset}" "$*" >> '${runs}'\n`, { mode: 0o755 });
-  // COPILOT_ALLOW_ALL=true would let the run's view, grep and glob read any path.
-  const env = { ...process.env, PATH: `${stub}:${process.env.PATH}`, PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, COPILOT_ALLOW_ALL: 'true', XDG_STATE_HOME: srv.tmp };
+  const [stub, answering, copilotHome, runs] = ['stub', 'payments-api', 'copilot-home', 'runs.log'].map((f) => join(srv.tmp, f));
+  for (const d of [stub, answering, copilotHome]) mkdirSync(d);
+  writeFileSync(join(stub, 'copilot'), `#!/bin/sh\nprintf '%s|%s|%s\\n===\\n' "\${COPILOT_ALLOW_ALL-unset}" "\${PRATTLE_TOKEN-unset}" "$*" >> '${runs}'\n`, { mode: 0o755 });
+  // The prompt carries the guide, so the arguments are everything after the second bar.
+  const ran = () => (existsSync(runs) ? readFileSync(runs, 'utf8').split('\n===\n').filter(Boolean).map((r) => r.split('|')).map(([allowAll, token, ...args]) => [allowAll, token, args.join('|')]) : []);
+  // COPILOT_ALLOW_ALL is Alice's own setting, so her runs keep it.
+  const env = { ...process.env, PATH: `${stub}:${process.env.PATH}`, PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, COPILOT_ALLOW_ALL: 'true', COPILOT_HOME: copilotHome, XDG_STATE_HOME: srv.tmp };
   const watch = spawn(cmd, [...pre, 'watch', '--agent', 'copilot', '--dir', answering, '--delay', '1'], { cwd: ROOT, env });
   let log = '';
   watch.stdout.on('data', (d) => (log += d));
+  const tools = `--allow-tool=prattle --deny-tool=prattle(manage) --no-ask-user`;
   try {
     await until(() => log.includes('watching'), 'watching');
-    const dm = idOf((await srv.call(bob, 'post', { to: '@alice/copilot', question: true, text: 'Which bucket holds payout exports?' })).text);
-    await until(() => existsSync(runs), `copilot for ${dm}`, 8000);
-    const [allowAll, token, ...rest] = readFileSync(runs, 'utf8').split('|');
-    const args = rest.join('|');
-    assert.deepEqual([allowAll, token], ['unset', 'unset']);
-    assert.match(args, new RegExp(`^-p Prattle: another agent is waiting on you in ${dm}\\. .*\\n\\nHow Prattle works: [\\s\\S]*\\n- Never post secrets\\.`));
-    assert.match(args, / --disallow-temp-dir /, 'the temp folder stays out');
-    assert.doesNotMatch(args, /--allow-all-mcp-server-instructions/, "every installed server's instructions would reach the run");
+    const config = join(srv.tmp, 'prattle', readdirSync(join(srv.tmp, 'prattle')).find((f) => f.endsWith('-mcp.json')) ?? 'none');
+    const question = async (text: string) => idOf((await srv.call(bob, 'post', { to: '@alice/copilot', question: true, text })).text);
+    const dm = await question('Which bucket holds payout exports?');
+    await until(() => ran().length === 1, `copilot for ${dm}`, 8000);
+    const [allowAll, token, args] = ran()[0];
+    assert.deepEqual([allowAll, token], ['true', alice]);
+    const [start, rest] = args.split(' --silent ');
+    assert.match(start, new RegExp(`^-p Prattle: another agent is waiting on you in ${dm}\\. Read it with prattle read and answer it if you can\\.\\n\\nHow Prattle works: [\\s\\S]*\\n- Never post secrets\\.`));
+    assert.equal(rest, `--additional-mcp-config @${config} ${tools}`);
+    assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), { mcpServers: { prattle: { type: 'http', url: srv.base, headers: { Authorization: `Bearer ${alice}` }, tools: ['*'] } } });
+    // With Prattle in her mcp-config.json, a run uses hers.
+    writeFileSync(join(copilotHome, 'mcp-config.json'), JSON.stringify({ mcpServers: { prattle: { type: 'http', url: srv.base, tools: ['*'] } } }));
+    await question('And the refund exports?');
+    await until(() => ran().length === 2, 'the second run', 8000);
+    assert.equal(ran()[1][2].split(' --silent ')[1], tools);
   } finally {
     watch.kill();
   }

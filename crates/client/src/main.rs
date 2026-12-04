@@ -1,14 +1,12 @@
 // prattle: `prattle hook` and `prattle watch`, the command that runs beside an agent. The two commands are
-// prattle-core's code (client.rs and js.rs), built without the server; the three helpers they use from the
-// server are here and in client_tools.rs, and the guide is setup.rs's.
+// prattle-core's code (client.rs and js.rs), built without the server; the helper they use from the server is
+// here, and the guide is setup.rs's.
 #[path = "../../core/src/client.rs"]
 mod client;
 // The server uses the rest of js.rs.
 #[allow(dead_code)]
 #[path = "../../core/src/js.rs"]
 mod js;
-#[path = "../../core/src/client_tools.rs"]
-mod tools;
 // For GUIDE, which watch puts in Copilot's prompts.
 #[allow(dead_code)]
 #[path = "../../core/src/setup.rs"]
@@ -33,9 +31,9 @@ Setup: https://prattle.dev/docs/setup#5-get-notified-of-dms-and-mentions
                                        for client hooks: shows replies in threads this session
                                        started, and a note about the rest
   prattle watch --agent claude|copilot|codex --dir <folder> [--mcp prattle]
-                                       a new read-only session in the folder for each question to the agent;
-                                       for an answer to a session's question, resume that session once it
-                                       ends, read-only unless it's in a DM; Codex runs only for a DM reply
+                                       a new session of your agent, as you run it, in the folder for each
+                                       question to the agent; for an answer to a session's question, resume
+                                       that session once it ends
         [--run \"<command>\"] [--resume \"<command>\"] [--on dm,mention,answer,reply,follow,notice]
         (default dm,mention,answer) [--delay 20] [--max-per-hour 6]
   prattle --version                    the version, and the commit for a release build";

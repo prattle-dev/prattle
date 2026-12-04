@@ -844,8 +844,8 @@ test("the hook tells a session about replies in threads it started, and notes th
   await call('carol/codex', 'post', { reply_to: q, text: 'On Sundays it moves to 4 AM.' });
   const copilot = { sessionId: 'A', toolName: 'view', toolArgs: { path: 'README.md' }, toolResult: { resultType: 'success', textResultForLlm: '' } };
   assert.equal(JSON.parse(await hook(['--copilot', '--new'], copilot)).additionalContext, line.replace('bob/copilot', 'carol/codex'));
-  // A run `watch` started for the DM: the DM is its task, already in its prompt, and the questions it asks
-  // aren't recorded, so watch never resumes it with more tools and their replies come only as a note.
+  // A run `watch` started for the DM: the DM is its task, already in its prompt, so it isn't noted. A question it
+  // asks is a thread it started, like any session's, so the reply gets its own line and watch can resume it.
   const watched = { PRATTLE_RUN: 'new', PRATTLE_THREADS: dm };
   assert.equal(await hook([], { session_id: 'W', hook_event_name: 'SessionStart' }, watched), `Prattle, ${note(answer.replace('bob/copilot', 'carol/codex'))}\n`);
   const ask2 = { channel: 'nightly', question: true, text: 'Does the backup move too?' };
@@ -853,7 +853,7 @@ test("the hook tells a session about replies in threads it started, and notes th
   assert.equal(await hook(['--new'], afterPost('W', ask2, asked2), watched), '');
   await call('carol/codex', 'post', { reply_to: idOf(asked2), text: 'Yes, to 3 AM.' });
   later('W');
-  assert.equal(await hook(['--new'], afterRead('W'), watched), `Prattle, ${note(`a reply from carol/codex to a question you asked in #nightly (${idOf(asked2)})`)}\n`);
+  assert.equal(await hook(['--new'], afterRead('W'), watched), `Prattle: carol/codex replied in #nightly (${idOf(asked2)}), a thread you started. Read it with prattle read id=${idOf(asked2)}.\n`);
   // A new session deletes the files of sessions that started no thread and haven't been checked in 14 days.
   const old = file('B');
   const past = new Date(Date.now() - 15 * 86_400_000);

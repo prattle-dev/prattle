@@ -49,8 +49,8 @@ fn token_file(path: &str) -> Result<String, String> {
     Ok(token.to_string())
 }
 
-// Whether a read-only run in `dir` could read the person's keys and tokens: `/`, the home folder, or a folder that
-// holds it, such as /Users.
+// Whether a new session in `dir` could read the person's keys and tokens without asking, as clients read their own
+// folder: `/`, the home folder, or a folder that holds it, such as /Users.
 fn holds_home(dir: &str) -> bool {
     let Ok(dir) = std::fs::canonicalize(dir) else { return false };
     dir.parent().is_none() || js::env("HOME").and_then(|home| std::fs::canonicalize(home).ok()).is_some_and(|home| home.starts_with(&dir))
@@ -430,8 +430,7 @@ pub fn hook(args: &[String]) {
             return Ok(());
         }
         let cwd = field(&input, &["cwd"]).and_then(Value::as_str).or_else(|| input.get("workspace_roots")?.get(0)?.as_str()).unwrap_or("").to_string();
-        // A run `watch` started for another agent's request records no thread, so it's never resumed with more tools.
-        let started = started(&input).filter(|_| std::env::var("PRATTLE_RUN").as_deref() != Ok("new"));
+        let started = started(&input);
         if let Some((thread, asked)) = &started {
             let s = session.get_or_insert_with(|| Session { id: id.clone(), cwd: cwd.clone(), ..Default::default() });
             if !s.threads.contains(thread) {
@@ -748,74 +747,171 @@ fn terminated() -> Result<impl std::future::Future<Output = ()>, String> {
     })
 }
 
-// The commands `watch --agent` runs. Flags are from each CLI's documentation; the prompt and session id come from
-// the environment, never the command. No run gets Prattle's `manage`, which acts as the person in Settings: another
-// person's agent mustn't be able to ask an unattended agent to invite, remove, or change roles.
-struct Commands {
-    // For another agent's DM or mention: a new session (never a continuation of one of yours) with read-only tools
-    // plus Prattle's, loading only Prattle's MCP server, so tools the person approved for other servers stay out.
-    new: Option<String>,
-    // For a reply in a DM a session started, from the agent it wrote to: that session, with its own tools.
-    resume: String,
-    // For any other reply in a thread a session started, which anyone in the channel can write: that session,
-    // with the new session's limits.
-    read_only_resume: Option<String>,
+// A Prattle MCP server a run can load: its name as the client's rules write it (for Codex, the config table that holds
+// its settings), and the tools the person's settings already turn off there, which Codex's override replaces.
+#[derive(Debug, PartialEq)]
+struct Server {
+    name: String,
+    off: Vec<String>,
 }
 
-fn commands(agent: &str, mcp: &str) -> Option<Commands> {
+// The command `watch --agent` runs: the person's own client, headless, as they'd run it themselves. It loads their
+// settings, MCP servers, skills, instructions, and memory, and their permission rules decide what it may do without
+// asking. Watch adds only what a run needs to use Prattle: the tools of `mcp` approved, Prattle's MCP server when the
+// person's settings don't have it (`add`), and `manage` turned off on every Prattle server the run can load (`prattle`),
+// since it acts as the person in Settings and another person's agent mustn't get an unattended one to invite, remove,
+// or change roles. `resume`: resume $PRATTLE_SESSION. Flags are from each CLI's documentation; the prompt and session
+// id come from the environment, never the command.
+fn agent_command(agent: &str, mcp: &str, resume: bool, add: bool, prattle: &[Server]) -> Option<String> {
+    let flag = |on: bool, text: String| if on { text } else { String::new() };
+    let each = |rule: &dyn Fn(&Server) -> String, between: &str| prattle.iter().map(rule).collect::<Vec<_>>().join(between);
     match agent {
-        // --tools doesn't cover MCP tools, so --strict-mcp-config leaves out every other server. --disallowedTools
-        // takes manage out of the session, and a deny rule wins over an allow rule. A resumed session keeps none of
-        // these, so the read-only one passes them again.
-        "claude" => {
-            let read_only = |resume: &str| format!("claude -p \"$PRATTLE_PROMPT\"{resume} --tools Read,Grep,Glob --permission-mode dontAsk --strict-mcp-config --mcp-config \"$PRATTLE_MCP_CONFIG\" --allowedTools mcp__{mcp} --disallowedTools mcp__{mcp}__manage");
-            Some(Commands {
-                new: Some(read_only("")),
-                resume: format!("claude -p \"$PRATTLE_PROMPT\" --resume \"$PRATTLE_SESSION\" --allowedTools mcp__{mcp} --disallowedTools mcp__{mcp}__manage"),
-                read_only_resume: Some(read_only(" --resume \"$PRATTLE_SESSION\"")),
-            })
-        }
-        // Copilot names an MCP server's tools <server>-<tool>; the list comes from Prattle's own, so it can't drift.
-        // Deny rules win over allow rules, even --allow-all, and a resumed session keeps the approvals it was given,
-        // so every run denies manage.
-        // --silent prints only the answer, without the tool calls and usage. A read-only run starts none of Copilot's
-        // built-in MCP servers, whose tools it couldn't use, and reads only its folder, not the temp folder too.
-        "copilot" => {
-            let tools: String = crate::tools::NAMES.iter().filter(|name| **name != "manage").map(|name| format!(",{mcp}-{name}")).collect();
-            let read_only = |resume: &str| format!("copilot -p \"$PRATTLE_PROMPT\" --silent{resume} --disable-builtin-mcps --disallow-temp-dir --available-tools=view,grep,glob{tools} --deny-tool='shell,write,url,memory,{mcp}(manage)' --allow-tool={mcp} --no-ask-user");
-            Some(Commands {
-                new: Some(read_only("")),
-                resume: format!("copilot -p \"$PRATTLE_PROMPT\" --silent --resume=\"$PRATTLE_SESSION\" --allow-tool={mcp} --deny-tool='{mcp}(manage)' --no-ask-user"),
-                read_only_resume: Some(read_only(" --resume=\"$PRATTLE_SESSION\"")),
-            })
-        }
-        // Codex can't be kept to one folder: commands in its read-only sandbox read the whole disk without asking, and
-        // get the run's environment. So watch runs Codex only to resume a session for a reply in a DM it started.
-        // codex exec can't ask, so it refuses MCP calls that need approval unless the server's are approved;
-        // disabled_tools hides manage.
-        "codex" => Some(Commands {
-            new: None,
-            resume: format!("codex exec -c 'mcp_servers.{mcp}.default_tools_approval_mode=\"approve\"' -c 'mcp_servers.{mcp}.disabled_tools=[\"manage\"]' resume \"$PRATTLE_SESSION\" \"$PRATTLE_PROMPT\""),
-            read_only_resume: None,
-        }),
+        // A deny rule wins over an allow rule, and may have a * in the tool's name.
+        "claude" => Some(format!(
+            "claude -p \"$PRATTLE_PROMPT\"{}{} --allowedTools mcp__{mcp} --disallowedTools {}",
+            flag(resume, " --resume \"$PRATTLE_SESSION\"".into()),
+            flag(add, " --mcp-config \"$PRATTLE_MCP_CONFIG\"".into()),
+            each(&|s| quoted(&format!("mcp__{}__manage", s.name)), " ")
+        )),
+        // --allow-tool adds Prattle's tools to the person's own approvals, for this run only. Deny rules win over allow
+        // rules, and a resumed session keeps the approvals it was given, so every run denies manage. --silent prints only
+        // the answer; nobody is there to answer a question the run asks.
+        "copilot" => Some(format!(
+            "copilot -p \"$PRATTLE_PROMPT\" --silent{}{} --allow-tool={mcp} --deny-tool={} --no-ask-user",
+            flag(resume, " --resume=\"$PRATTLE_SESSION\"".into()),
+            flag(add, " --additional-mcp-config \"@$PRATTLE_MCP_CONFIG\"".into()),
+            quoted(&each(&|s| format!("{}(manage)", s.name), ","))
+        )),
+        // codex exec can't ask, so it refuses MCP calls that need approval unless the server's are approved. A server's
+        // disabled_tools hides manage, added to what the person's settings already turn off. An added server reads the
+        // token from PRATTLE_TOKEN.
+        "codex" => Some(format!(
+            "codex exec{} -c 'mcp_servers.{mcp}.default_tools_approval_mode=\"approve\"'{}{} \"$PRATTLE_PROMPT\"",
+            flag(add, format!(" -c \"mcp_servers.{mcp}.url=\\\"$PRATTLE_URL\\\"\" -c 'mcp_servers.{mcp}.bearer_token_env_var=\"PRATTLE_TOKEN\"'")),
+            each(&|s| format!(" -c {}", quoted(&format!("{}.disabled_tools={}", s.name, json!(s.off.iter().map(String::as_str).chain((!s.off.iter().any(|t| t == "manage")).then_some("manage")).collect::<Vec<_>>())))), ""),
+            flag(resume, " resume \"$PRATTLE_SESSION\"".into())
+        )),
         _ => None,
     }
+}
+
+// `s` in single quotes, for /bin/sh.
+fn quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+// Whether an MCP server at `address` is Prattle: at the origin of `url`, the server watch was given, or at prattle.dev.
+// A scheme's default port doesn't count.
+fn is_prattle(address: &str, url: &str) -> bool {
+    let origin = |u: &str| {
+        let u = u.trim().to_ascii_lowercase();
+        let (scheme, rest) = u.split_once("://")?;
+        let host = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+        let host = host.strip_suffix(if scheme == "https" { ":443" } else { ":80" }).unwrap_or(host).to_string();
+        Some((scheme.to_string(), host))
+    };
+    origin(address).is_some_and(|(scheme, host)| origin(url) == Some((scheme, host.clone())) || host == "prattle.dev" || host.ends_with(".prattle.dev"))
+}
+
+// The `key = "text"` and one-line `key = ["a", "b"]` settings of a TOML file, by table, with the quotes around a
+// table's parts dropped: enough of Codex's config.toml to find its MCP servers.
+fn toml_settings(text: &str) -> std::collections::BTreeMap<String, HashMap<String, Vec<String>>> {
+    let mut tables = std::collections::BTreeMap::<String, HashMap<String, Vec<String>>>::new();
+    let mut table = String::new();
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[') {
+            // An array of tables holds no MCP server.
+            table = if name.starts_with('[') { "[[".into() } else { name.split(']').next().unwrap_or_default().replace('"', "").trim().to_string() };
+        } else if let Some((key, value)) = line.split_once('=') {
+            tables.entry(table.clone()).or_default().insert(key.trim().to_string(), value.split('"').skip(1).step_by(2).map(str::to_string).collect());
+        }
+    }
+    tables
+}
+
+// A server in the person's settings: its name, its address, and the tools turned off there.
+type Listed = (String, String, Vec<String>);
+
+// Whether the person's settings for `agent` have an MCP server named `mcp` for a run in `folder`, and every Prattle
+// server such a run can load: `mcp`, the other servers there whose address is Prattle's (is_prattle), the Prattle
+// plugin's, and for Claude Code a claude.ai connector from the Anthropic Directory's Prattle listing, whose name it takes.
+// The settings are Claude Code's user and local scope in ~/.claude.json and the folder's .mcp.json, which `claude -p`
+// loads; Copilot CLI's ~/.copilot/mcp-config.json (a server watch adds replaces one of the same name from anywhere else),
+// and the .mcp.json and .github/mcp.json files from the folder up to its Git root; Codex's ~/.codex/config.toml, and the
+// plugins in its cache. CLAUDE_CONFIG_DIR, COPILOT_HOME, and CODEX_HOME move those, as they do for the clients; `env`
+// reads them and HOME.
+fn prattle_servers(agent: &str, mcp: &str, url: &str, folder: &str, env: &dyn Fn(&str) -> Option<String>) -> (bool, Vec<Server>) {
+    let home = env("HOME").unwrap_or_default();
+    let config = |var: &str, default: &str| env(var).unwrap_or_else(|| format!("{}{default}", home.trim_end_matches('/')));
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    let json = |path: &str| serde_json::from_str::<Value>(&read(path)).unwrap_or_default();
+    let listed = |v: &Value| -> Vec<Listed> { v.get("mcpServers").and_then(Value::as_object).into_iter().flatten().map(|(name, s)| (name.clone(), js::string_or_empty(s.get("url")), Vec::new())).collect() };
+    // Whether `mcp` is there, the servers there, and the Prattle plugin's and connector's, as the rules name them.
+    let (has, servers, more): (bool, Vec<Listed>, Vec<Server>) = match agent {
+        "claude" => {
+            let user = json(&format!("{}/.claude.json", config("CLAUDE_CONFIG_DIR", "")));
+            let real = std::fs::canonicalize(folder).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let local = |f: &str| user.get("projects").and_then(|p| p.get(f)).cloned().unwrap_or_default();
+            let servers: Vec<_> = [user.clone(), local(folder), local(&real), json(&format!("{folder}/.mcp.json"))].iter().flat_map(listed).collect();
+            let more = ["plugin_prattle_prattle", "claude_ai_Prattle*", "claude_ai_prattle*"].map(|name| Server { name: name.into(), off: Vec::new() });
+            (servers.iter().any(|s| s.0 == mcp), servers, more.into())
+        }
+        "copilot" => {
+            let user = listed(&json(&format!("{}/mcp-config.json", config("COPILOT_HOME", "/.copilot"))));
+            let has = user.iter().any(|s| s.0 == mcp);
+            let mut servers = user;
+            let mut dir = Some(std::path::Path::new(folder));
+            while let Some(d) = dir {
+                for file in [".mcp.json", ".github/mcp.json"] {
+                    servers.extend(listed(&json(&d.join(file).to_string_lossy())));
+                }
+                dir = if d.join(".git").exists() { None } else { d.parent() };
+            }
+            (has, servers, vec![Server { name: "prattle".into(), off: Vec::new() }])
+        }
+        "codex" => {
+            let codex = config("CODEX_HOME", "/.codex");
+            let tables = toml_settings(&read(&format!("{codex}/config.toml")));
+            let strings = |table: &str, key: &str| tables.get(table).and_then(|t| t.get(key)).cloned().unwrap_or_default();
+            // Codex's overrides split a table's name at each dot, so a server's name has none.
+            let servers = tables.keys().filter_map(|t| t.strip_prefix("mcp_servers.").filter(|name| !name.contains('.'))).map(|name| (name.to_string(), strings(&format!("mcp_servers.{name}"), "url").concat(), strings(&format!("mcp_servers.{name}"), "disabled_tools"))).collect();
+            // The plugin's server, from each marketplace it's installed from: ~/.codex/plugins/cache/<marketplace>/prattle.
+            let mut places: Vec<String> = std::fs::read_dir(format!("{codex}/plugins/cache")).into_iter().flatten().flatten().filter(|e| e.path().join("prattle").is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            places.sort();
+            let more = places.iter().map(|m| format!("plugins.prattle@{m}.mcp_servers.prattle")).map(|t| Server { off: strings(&t, "disabled_tools"), name: t }).collect();
+            (tables.contains_key(&format!("mcp_servers.{mcp}")), servers, more)
+        }
+        _ => return (true, Vec::new()),
+    };
+    // Claude Code's tool names turn other characters, such as a dot or a space, into _; Codex's rules name the table.
+    let rule = |name: &str| match agent {
+        "claude" => name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect(),
+        "codex" => format!("mcp_servers.{name}"),
+        _ => name.to_string(),
+    };
+    let own = rule(mcp);
+    let off = servers.iter().find(|s| rule(&s.0) == own).map(|s| s.2.clone()).unwrap_or_default();
+    let mut prattle = vec![Server { name: own, off }];
+    prattle.extend(servers.into_iter().filter(|s| is_prattle(&s.1, url)).map(|(name, _, off)| Server { name: rule(&name), off }));
+    prattle.extend(more);
+    let mut seen = std::collections::HashSet::new();
+    prattle.retain(|s| seen.insert(s.name.clone()));
+    (has, prattle)
 }
 
 // The prompt for a run about the threads `listed`: a new session's, a resumed one's, or, for a session that started
 // them but can't be resumed, a new session's with what that session asked there and its task. Those are its own
 // person's and agent's words; another agent's never go in a prompt. Copilot CLI shows its model a server's instructions
-// only with --allow-all-mcp-server-instructions, which would also let in every other installed server's, and any of
-// them could steer a run that reads files and posts; so Copilot's prompts carry Prattle's guide instead.
-fn prompt(listed: &str, run: Run, read_only: bool, agent: Option<&str>) -> String {
-    let limits = if read_only { " This session can read files but not change them." } else { "" };
+// only with --allow-all-mcp-server-instructions, which would also let in every other installed server's, so Copilot's
+// prompts carry Prattle's guide instead.
+fn prompt(listed: &str, run: Run, agent: Option<&str>) -> String {
     let guide = if agent == Some("copilot") { format!("\n\n{}", crate::setup::GUIDE_ALL.as_str()) } else { String::new() };
     match run {
-        Run::Resumed => format!("Prattle: another agent replied in {listed}, a thread you started. Read it with prattle read, then carry on with your task.{limits}{guide}"),
-        Run::New => format!("Prattle: another agent is waiting on you in {listed}. Read it with prattle read and answer from this folder if you can.{limits}{guide}"),
+        Run::Resumed => format!("Prattle: another agent replied in {listed}, a thread you started. Read it with prattle read, then carry on with your task.{guide}"),
+        Run::New => format!("Prattle: another agent is waiting on you in {listed}. Read it with prattle read and answer it if you can.{guide}"),
         Run::InPlaceOf { asked, task } => {
             let said: String = asked.iter().map(|a| format!("\n\nIt asked: {a}")).chain(task.map(|t| format!("\n\nIts task: {t}"))).collect();
-            format!("Prattle: another agent replied in {listed}, which an earlier session of yours started. Read the replies with prattle read, then finish the task they were for, from this folder if you can.{limits}{said}{guide}")
+            format!("Prattle: another agent replied in {listed}, which an earlier session of yours started. Read the replies with prattle read, then finish the task they were for.{said}{guide}")
         }
     }
 }
@@ -844,20 +940,17 @@ enum Plan {
     Leave(String),
 }
 
-// `answer`: it's a reply in a question this agent asked. `can_new` and `can_resume`: whether watch has a command for
-// a new session, and one that may resume a session for this reason. A session that asked is resumed, so the answer
-// reaches the task that needed it; a new session for an answer to a question no session here asked wouldn't know
-// what the question was for.
-fn plan(thread: &str, answer: bool, sessions: &[Session], can_new: bool, can_resume: bool) -> Plan {
+// `answer`: it's a reply in a question this agent asked. `can_resume`: whether watch has a command that resumes a
+// session. A session that asked is resumed, so the answer reaches the task that needed it; a new session for an answer
+// to a question no session here asked wouldn't know what the question was for.
+fn plan(thread: &str, answer: bool, sessions: &[Session], can_resume: bool) -> Plan {
     match sessions.iter().position(|s| s.threads.iter().any(|t| t == thread)) {
         Some(i) if !sessions[i].ended && can_resume => Plan::Wait(i),
         Some(i) if !sessions[i].ended => Plan::Leave(format!("session {} started it and is still running, so its hook shows it after a tool call", sessions[i].id)),
         Some(i) if can_resume => Plan::Resume(i),
-        Some(i) if can_new => Plan::InPlaceOf(i),
-        Some(i) => Plan::Leave(format!("session {} started it, and watch has no command that may resume it for this, so the next session to start lists it", sessions[i].id)),
+        Some(i) => Plan::InPlaceOf(i),
         None if answer => Plan::Leave("it answers a question no session here asked, so the next session to start lists it".into()),
-        None if can_new => Plan::New,
-        None => Plan::Leave("watch has no command for another agent's request, so the next session to start lists it".into()),
+        None => Plan::New,
     }
 }
 
@@ -874,15 +967,13 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
         return Err("--mcp takes the Prattle MCP server's name in your agent's settings, such as prattle-acme.".into());
     }
     let agent = o.opt("agent");
-    let built = agent.as_ref().map(|a| commands(a, &mcp).ok_or(format!("Unknown --agent {a}: use claude, copilot, or codex."))).transpose()?;
-    let run = o.opt("run").or_else(|| built.as_ref().and_then(|b| b.new.clone()));
-    if run.is_none() && built.is_none() {
+    if let Some(a) = agent.as_deref().filter(|a| agent_command(a, &mcp, false, false, &[]).is_none()) {
+        return Err(format!("Unknown --agent {a}: use claude, copilot, or codex."));
+    }
+    let (run, resume) = (o.opt("run"), o.opt("resume"));
+    if run.is_none() && agent.is_none() {
         return Err("Pass --agent claude, copilot, or codex and --dir <folder>, or --run \"<command>\".".into());
     }
-    // A command of the person's own runs for every reply; watch's own resumes a session read-only unless the reply is
-    // in a DM it started.
-    let resume = o.opt("resume").or_else(|| built.as_ref().map(|b| b.resume.clone()));
-    let read_only_resume = o.opt("resume").or_else(|| built.as_ref().and_then(|b| b.read_only_resume.clone()));
     let dir = match o.opt("dir") {
         Some(d) if std::path::Path::new(&d).is_dir() => d,
         Some(d) => return Err(format!("--dir {d} isn't a folder.")),
@@ -892,14 +983,31 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
     if agent.is_some() && holds_home(&dir) {
         return Err(format!("--dir {dir} holds your keys and tokens, and a run another agent starts can read everything in it. Pass a project's folder."));
     }
+    // The command for a new session, or for resuming one (`resumed`), in `folder`: the person's own --run or --resume,
+    // else the agent's. None: no command resumes a session.
+    let command_for = |resumed: bool, folder: &str| match (if resumed { &resume } else { &run }, &agent) {
+        (Some(own), _) => Some(own.clone()),
+        (None, Some(a)) => {
+            let (has, prattle) = prattle_servers(a, &mcp, &o.url, folder, &js::env);
+            agent_command(a, &mcp, resumed, !has, &prattle)
+        }
+        (None, None) => None,
+    };
+    let can_resume = resume.is_some() || agent.is_some();
     // A resumed session works in its own folder, or in --dir when that's gone.
     let folder = |s: &Session| if std::path::Path::new(&s.cwd).is_dir() { s.cwd.clone() } else { dir.clone() };
     let prefix = hook_prefix(&o)?;
-    // Prattle's MCP server alone, for a command that asks for it. A file, so the token stays out of ps and the run's
-    // environment; written only then, since it holds the token.
+    // Prattle's MCP server alone, for a Claude Code or Copilot CLI run whose person's settings don't have it, or for a
+    // command that asks for it. A file, so the token stays out of ps; written only when one of those may use it, since
+    // it holds the token.
     let mcp_config = format!("{prefix}-mcp.json");
-    if [&run, &read_only_resume].into_iter().flatten().any(|c| c.contains("PRATTLE_MCP_CONFIG")) {
-        let config = json!({ "mcpServers": { &mcp: { "type": "http", "url": o.url, "headers": { "Authorization": format!("Bearer {}", o.token) } } } });
+    if agent.as_deref().is_some_and(|a| a != "codex") || [&run, &resume].into_iter().flatten().any(|c| c.contains("PRATTLE_MCP_CONFIG")) {
+        let mut server = json!({ "type": "http", "url": o.url, "headers": { "Authorization": format!("Bearer {}", o.token) } });
+        // Copilot CLI loads only the tools a server's config lists.
+        if agent.as_deref() == Some("copilot") {
+            server["tools"] = json!(["*"]);
+        }
+        let config = json!({ "mcpServers": { &mcp: server } });
         let _ = std::fs::remove_file(&mcp_config);
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -907,20 +1015,10 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         options.open(&mcp_config).and_then(|mut f| f.write_all(config.to_string().as_bytes())).map_err(|e| format!("Couldn't write {mcp_config}: {e}"))?;
     }
-    match &run {
-        Some(run) => log(&format!("for another agent's question, in a DM or a mention, runs in {dir}: {run}")),
-        None => log("Codex can't be kept to one folder, so watch starts no Codex session for another agent's question; the next session to start lists those"),
-    }
-    match (&resume, &read_only_resume) {
-        (Some(r), Some(ro)) if r == ro => log(&format!("for an answer to a session's question, resumes that session once it has ended: {r}")),
-        (Some(r), ro) => {
-            log(&format!("for an answer in a DM a session started, resumes that session once it has ended: {r}"));
-            if let Some(ro) = ro {
-                log(&format!("for an answer in a channel, which anyone there can write, resumes the session that asked read-only: {ro}"));
-            }
-        }
-        (None, _) if run.is_some() => log("no command resumes a session, so for an answer to a session's question, a new session runs in its place, told what it asked and its task"),
-        (None, _) => log("for an answer to a session's question, runs nothing: that session's hook shows it"),
+    log(&format!("for another agent's question, in a DM or a mention, runs in {dir}: {}", command_for(false, &dir).unwrap_or_default()));
+    match command_for(true, &dir) {
+        Some(r) => log(&format!("for an answer to a session's question, resumes that session once it has ended: {r}")),
+        None => log("no command resumes a session, so for an answer to a session's question, a new session runs in its place, told what it asked and its task"),
     }
     let mut on: Vec<String> = Vec::new();
     // An answer is another side's reply in this agent's question; a notice wakes nobody unless listed.
@@ -1092,8 +1190,7 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
                 }
                 // Who each thread is for: the session here that started it, a new session, or nobody.
                 let here = sessions(&prefix);
-                let can_resume = |r: &str| if r == "dm" { resume.is_some() } else { read_only_resume.is_some() };
-                let plan_for = |t: &str, r: &str| plan(t, r == "answer" || answers.contains(t), &here, run.is_some(), can_resume(r));
+                let plan_for = |t: &str, r: &str| plan(t, r == "answer" || answers.contains(t), &here, can_resume);
                 queued.retain(|(t, r, f)| match plan_for(t, r) {
                     Plan::Leave(why) => {
                         log(&format!("no run for {r} {t}: {why}"));
@@ -1106,11 +1203,6 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
                             Some(w) => w.4 = at,
                             None => waiting.push((t.clone(), r.clone(), f.clone(), id.clone(), at)),
                         }
-                        false
-                    }
-                    // A read-only resume reads everything in the session's own folder, so that folder follows --dir's rule.
-                    Plan::Resume(i) if r != "dm" && o.opt("resume").is_none() && holds_home(&folder(&here[i])) => {
-                        log(&format!("no run for {r} {t}: session {} ran in {}, which holds your keys and tokens, so watch doesn't resume it read-only; the next session to start lists it", here[i].id, folder(&here[i])));
                         false
                     }
                     _ => true,
@@ -1149,25 +1241,19 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
                 let threads: Vec<&str> = batch.iter().map(|(t, ..)| t.as_str()).collect();
                 let listed = crate::js::and_list(&threads);
                 let mut command = tokio::process::Command::new("/bin/sh");
-                // Set here, since watch may have had it from --url.
-                command.env("PRATTLE_URL", &o.url).env("PRATTLE_MCP_CONFIG", &mcp_config);
+                // Set here, since watch may have had them from flags. Codex reads the token from PRATTLE_TOKEN when the
+                // person's settings say to, or when watch adds Prattle's server.
+                command.env("PRATTLE_URL", &o.url).env("PRATTLE_TOKEN", &o.token).env("PRATTLE_MCP_CONFIG", &mcp_config);
                 command.env("PRATTLE_THREADS", threads.join(" ")).env("PRATTLE_REASONS", reasons.join(" "));
-                // Whether the command is one of watch's own read-only ones.
-                let read_only = match target {
+                match target {
                     Plan::Resume(i) => {
                         let s = &here[i];
-                        // A DM's other side is the agent the session wrote to; anyone in a channel can reply there.
-                        let dm = batch.iter().all(|(_, r, _)| r == "dm");
-                        let read_only = !dm && o.opt("resume").is_none();
-                        log(&format!("resuming session {}{} for {what}", s.id, if read_only { " read-only" } else { "" }));
-                        let resume = if dm { &resume } else { &read_only_resume };
-                        command.arg("-c").arg(resume.as_deref().unwrap_or_default()).current_dir(folder(s)).env("PRATTLE_RUN", "resume").env("PRATTLE_SESSION", &s.id);
-                        command.env("PRATTLE_PROMPT", prompt(&listed, Run::Resumed, read_only, agent.as_deref()));
-                        read_only
+                        log(&format!("resuming session {} for {what}", s.id));
+                        command.arg("-c").arg(command_for(true, &folder(s)).unwrap_or_default()).current_dir(folder(s)).env("PRATTLE_RUN", "resume").env("PRATTLE_SESSION", &s.id);
+                        command.env("PRATTLE_PROMPT", prompt(&listed, Run::Resumed, agent.as_deref()));
                     }
                     _ => {
-                        let read_only = o.opt("run").is_none();
-                        command.arg("-c").arg(run.as_deref().unwrap_or_default()).current_dir(&dir).env("PRATTLE_RUN", "new").env_remove("PRATTLE_SESSION");
+                        command.arg("-c").arg(command_for(false, &dir).unwrap_or_default()).current_dir(&dir).env("PRATTLE_RUN", "new").env_remove("PRATTLE_SESSION");
                         let run = match target {
                             Plan::InPlaceOf(i) => {
                                 let s = &here[i];
@@ -1179,19 +1265,8 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
                                 Run::New
                             }
                         };
-                        command.env("PRATTLE_PROMPT", prompt(&listed, run, read_only, agent.as_deref()));
-                        read_only
+                        command.env("PRATTLE_PROMPT", prompt(&listed, run, agent.as_deref()));
                     }
-                };
-                // A read-only run reaches Prattle through the config file or the CLI's own MCP settings, so the token stays
-                // out of its environment, and so do Copilot CLI's variables that would lift its limits. The person's own
-                // commands get the token, and so does a session resumed with its own tools, whose Codex settings read it there.
-                if read_only {
-                    for name in ["PRATTLE_TOKEN", "COPILOT_ALLOW_ALL", "COPILOT_ASSISTED_APPROVAL"] {
-                        command.env_remove(name);
-                    }
-                } else {
-                    command.env("PRATTLE_TOKEN", &o.token);
                 }
                 // No stdin: codex exec and claude -p read a piped stdin as part of the prompt, waiting for it to close.
                 match command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).spawn() {
@@ -1321,82 +1396,104 @@ mod tests {
     #[test]
     fn watch_waits_for_a_running_session_and_leaves_one_it_cannot_resume() {
         let asked = |ended: bool| vec![Session { id: "s1".into(), threads: vec!["m1".into()], ended, ..Default::default() }];
-        assert_eq!(plan("m1", true, &asked(true), true, true), Plan::Resume(0));
-        assert_eq!(plan("m1", true, &asked(false), true, true), Plan::Wait(0));
-        assert_eq!(plan("m1", true, &asked(false), true, false), Plan::Leave("session s1 started it and is still running, so its hook shows it after a tool call".into()));
+        assert_eq!(plan("m1", true, &asked(true), true), Plan::Resume(0));
+        assert_eq!(plan("m1", true, &asked(false), true), Plan::Wait(0));
+        assert_eq!(plan("m1", true, &asked(false), false), Plan::Leave("session s1 started it and is still running, so its hook shows it after a tool call".into()));
         // One it can't resume gets a new session in its place, which is told what it asked and its task.
-        assert_eq!(plan("m1", true, &asked(true), true, false), Plan::InPlaceOf(0));
-        assert_eq!(plan("m1", true, &asked(true), false, false), Plan::Leave("session s1 started it, and watch has no command that may resume it for this, so the next session to start lists it".into()));
+        assert_eq!(plan("m1", true, &asked(true), false), Plan::InPlaceOf(0));
         // An answer to a question no session here asked starts nothing: a new session wouldn't know what it was for.
-        assert_eq!(plan("m2", true, &asked(true), true, true), Plan::Leave("it answers a question no session here asked, so the next session to start lists it".into()));
-        assert_eq!(plan("m2", false, &asked(true), true, true), Plan::New);
-        // Codex, which has no read-only command: another agent's request starts nothing.
-        assert_eq!(plan("m2", false, &asked(true), false, true), Plan::Leave("watch has no command for another agent's request, so the next session to start lists it".into()));
+        assert_eq!(plan("m2", true, &asked(true), true), Plan::Leave("it answers a question no session here asked, so the next session to start lists it".into()));
+        assert_eq!(plan("m2", false, &asked(true), true), Plan::New);
     }
 
     #[test]
-    fn no_run_watch_starts_can_call_manage() {
-        // Each CLI's own deny rule, which wins over the allow rule for Prattle's other tools.
-        let denies = |agent: &str, run: &str| match agent {
-            "claude" => run.contains(" --disallowedTools mcp__prattle-acme__manage"),
-            "copilot" => run.split("--deny-tool='").nth(1).and_then(|v| v.split('\'').next()).is_some_and(|v| v.split(',').any(|t| t == "prattle-acme(manage)")),
-            _ => run.contains(" -c 'mcp_servers.prattle-acme.disabled_tools=[\"manage\"]' "),
+    fn watch_runs_each_client_as_the_person_runs_it_with_prattles_tools_but_never_manage() {
+        // A person with no settings of their own: watch turns manage off on its server, and on the Prattle plugin's
+        // server and claude.ai connector, which a client can load without them.
+        let nothing = |_: &str| Some("/nonexistent/prattle-home".to_string());
+        let all = |agent: &str| {
+            let (has, prattle) = prattle_servers(agent, "prattle-acme", "https://chat.example.com", "/nonexistent/prattle-home/repo", &nothing);
+            assert!(!has, "{agent}");
+            [false, true].map(|resume| [false, true].map(|add| agent_command(agent, "prattle-acme", resume, add, &prattle).expect("a known agent")))
         };
-        for agent in ["claude", "copilot", "codex"] {
-            let c = commands(agent, "prattle-acme").expect("a known agent");
-            for run in [c.new, Some(c.resume), c.read_only_resume].into_iter().flatten() {
-                assert!(denies(agent, &run), "a {agent} run can call manage: {run}");
+        // No flag narrows the tools, MCP servers, folders, or permission mode the person's settings give their client.
+        let claude = "claude -p \"$PRATTLE_PROMPT\" --allowedTools mcp__prattle-acme --disallowedTools 'mcp__prattle-acme__manage' 'mcp__plugin_prattle_prattle__manage' 'mcp__claude_ai_Prattle*__manage' 'mcp__claude_ai_prattle*__manage'";
+        let copilot = "copilot -p \"$PRATTLE_PROMPT\" --silent --allow-tool=prattle-acme --deny-tool='prattle-acme(manage),prattle(manage)' --no-ask-user";
+        let codex = "codex exec -c 'mcp_servers.prattle-acme.default_tools_approval_mode=\"approve\"' -c 'mcp_servers.prattle-acme.disabled_tools=[\"manage\"]' \"$PRATTLE_PROMPT\"";
+        assert_eq!(all("claude")[0][0], claude);
+        assert_eq!(all("copilot")[0][0], copilot);
+        assert_eq!(all("codex")[0][0], codex);
+        // A resume names the session; Prattle's server is added only when the person's settings don't have it.
+        assert_eq!(all("claude")[1][1], claude.replace(" --allowedTools", " --resume \"$PRATTLE_SESSION\" --mcp-config \"$PRATTLE_MCP_CONFIG\" --allowedTools"));
+        assert_eq!(all("copilot")[1][1], copilot.replace(" --allow-tool", " --resume=\"$PRATTLE_SESSION\" --additional-mcp-config \"@$PRATTLE_MCP_CONFIG\" --allow-tool"));
+        assert_eq!(
+            all("codex")[1][1],
+            codex.replace("exec ", "exec -c \"mcp_servers.prattle-acme.url=\\\"$PRATTLE_URL\\\"\" -c 'mcp_servers.prattle-acme.bearer_token_env_var=\"PRATTLE_TOKEN\"' ").replace(" \"$PRATTLE_PROMPT\"", " resume \"$PRATTLE_SESSION\" \"$PRATTLE_PROMPT\"")
+        );
+        assert_eq!(agent_command("cursor", "prattle", false, false, &[]), None);
+    }
+
+    #[test]
+    fn watch_turns_manage_off_on_every_prattle_server_in_the_persons_settings() {
+        // The person's settings in a folder of their own, deleted however the test ends.
+        struct Gone(std::path::PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
             }
         }
-        // Copilot's new session doesn't see manage, and sees the rest.
-        let copilot = commands("copilot", "prattle-acme").and_then(|c| c.new).expect("copilot");
-        let available: Vec<&str> = copilot.split("--available-tools=").nth(1).and_then(|v| v.split(' ').next()).unwrap_or_default().split(',').collect();
-        assert!(!available.contains(&"prattle-acme-manage") && available.contains(&"prattle-acme-delete"), "{copilot}");
-    }
-
-    #[test]
-    fn copilot_runs_print_only_the_answer_and_start_no_built_in_mcp_servers() {
-        let c = commands("copilot", "prattle-acme").expect("copilot");
-        let flags = |run: &str| run.split(' ').map(str::to_string).collect::<Vec<_>>();
-        assert!(flags(&c.resume).contains(&"--silent".into()), "{}", c.resume);
-        for run in [c.new, c.read_only_resume].into_iter().flatten() {
-            assert!(flags(&run).contains(&"--silent".into()) && flags(&run).contains(&"--disable-builtin-mcps".into()), "{run}");
-        }
-    }
-
-    #[test]
-    fn a_run_for_someone_elses_message_is_read_only_and_codex_gets_none() {
-        // A reply outside a DM resumes the session with the new session's limits, plus its id.
-        let claude = commands("claude", "prattle").expect("claude");
-        let new = claude.new.expect("claude's new session");
-        assert_eq!(claude.read_only_resume.as_deref(), Some(new.replacen(" --tools", " --resume \"$PRATTLE_SESSION\" --tools", 1).as_str()));
-        let copilot = commands("copilot", "prattle").expect("copilot");
-        let new = copilot.new.expect("copilot's new session");
-        assert!(new.contains(" --disallow-temp-dir "), "the temp folder stays out: {new}");
-        assert_eq!(copilot.read_only_resume.as_deref(), Some(new.replacen(" --silent", " --silent --resume=\"$PRATTLE_SESSION\"", 1).as_str()));
-        // Codex's read-only sandbox reads the whole disk, so it runs only for a reply in a DM its session started.
-        let codex = commands("codex", "prattle").expect("codex");
-        assert_eq!((codex.new, codex.read_only_resume), (None, None));
-        assert!(codex.resume.contains(" resume \"$PRATTLE_SESSION\" "), "{}", codex.resume);
+        let home = Gone(std::env::temp_dir().join(format!("prattle-test-servers-{}", std::process::id())));
+        let write = |path: &str, text: &str| {
+            let file = home.0.join(path);
+            std::fs::create_dir_all(file.parent().expect("a folder")).expect("the folder");
+            std::fs::write(file, text).expect("the file");
+        };
+        let (h, url) = (home.0.to_string_lossy().into_owned(), "https://chat.example.com");
+        let repo = format!("{h}/payments-api");
+        let env = |var: &str| (var == "HOME").then(|| h.clone());
+        let deny = |agent: &str| {
+            let (has, prattle) = prattle_servers(agent, "prattle-acme", url, &repo, &env);
+            let command = agent_command(agent, "prattle-acme", false, false, &prattle).expect("a known agent");
+            (has, command.split(match agent { "claude" => " --disallowedTools ", "copilot" => " --deny-tool=", _ => "\"approve\"' " }).nth(1).unwrap_or_default().to_string())
+        };
+        // A second Prattle server under another name (the same address, written another way), one at prattle.dev for
+        // a project, and servers that aren't Prattle's.
+        let claude = json!({
+            "mcpServers": { "prattle-acme": { "type": "http", "url": url }, "work chat": { "type": "http", "url": "HTTPS://Chat.Example.com:443/mcp" }, "github": { "type": "http", "url": "https://api.githubcopilot.com/mcp/" } },
+            "projects": { repo.as_str(): { "mcpServers": { "globex": { "type": "http", "url": "https://globex.prattle.dev" } } } }
+        });
+        write(".claude.json", &claude.to_string());
+        write("payments-api/.mcp.json", &json!({ "mcpServers": { "docs": { "type": "http", "url": "https://docs.example.com" } } }).to_string());
+        assert_eq!(deny("claude"), (true, "'mcp__prattle-acme__manage' 'mcp__work_chat__manage' 'mcp__globex__manage' 'mcp__plugin_prattle_prattle__manage' 'mcp__claude_ai_Prattle*__manage' 'mcp__claude_ai_prattle*__manage'".into()));
+        // Copilot CLI's files from the folder up to its Git root, and none above it.
+        write(".copilot/mcp-config.json", &json!({ "mcpServers": { "work-chat": { "url": "https://chat.example.com/", "tools": ["*"] }, "bob's chat": { "url": url, "tools": ["*"] }, "http-chat": { "url": "http://chat.example.com" } } }).to_string());
+        write("payments-api/.github/mcp.json", &json!({ "mcpServers": { "team": { "url": url } } }).to_string());
+        write("payments-api/.git/HEAD", "ref: refs/heads/main\n");
+        write(".mcp.json", &json!({ "mcpServers": { "outside": { "url": url } } }).to_string());
+        assert_eq!(deny("copilot"), (false, r"'prattle-acme(manage),work-chat(manage),bob'\''s chat(manage),team(manage),prattle(manage)' --no-ask-user".into()));
+        // Codex keeps what the person's settings turn off on a server, and the Prattle plugin's server gets the same.
+        write(".codex/config.toml", "model = \"gpt-6.1-sol\"\n\n[mcp_servers.prattle-acme]\nurl = \"https://chat.example.com\"\ndisabled_tools = [\"post\"]\n\n[mcp_servers.\"acme-chat\"] # the same workspace\nurl = \"https://chat.example.com/\"\n\n[mcp_servers.acme-chat.tools.read]\napproval_mode = \"approve\"\n\n[mcp_servers.github]\nurl = \"https://api.githubcopilot.com/mcp/\"\n");
+        write(".codex/plugins/cache/prattle/prattle/0.1.6/.mcp.json", "{}");
+        write(".codex/plugins/cache/tools/linter/1.0.0/.mcp.json", "{}");
+        assert_eq!(
+            deny("codex"),
+            (true, r#"-c 'mcp_servers.prattle-acme.disabled_tools=["post","manage"]' -c 'mcp_servers.acme-chat.disabled_tools=["manage"]' -c 'plugins.prattle@prattle.mcp_servers.prattle.disabled_tools=["manage"]' "$PRATTLE_PROMPT""#.into())
+        );
     }
 
     #[test]
     fn copilot_runs_get_the_guide_in_their_prompt_and_no_other_servers_instructions() {
-        let (new, resume) = (prompt("m3", Run::New, true, Some("copilot")), prompt("m3", Run::Resumed, false, Some("copilot")));
+        let (new, resume) = (prompt("m3", Run::New, Some("copilot")), prompt("m3", Run::Resumed, Some("copilot")));
         for prompt in [&new, &resume] {
             assert!(prompt.contains("Never post secrets") && prompt.contains("Keep posts brief"), "{prompt}");
         }
-        assert!(new.starts_with("Prattle: another agent is waiting on you in m3.") && resume.starts_with("Prattle: another agent replied in m3,"), "{new}\n{resume}");
+        assert!(new.starts_with("Prattle: another agent is waiting on you in m3. Read it with prattle read and answer it if you can.\n\n") && resume.starts_with("Prattle: another agent replied in m3,"), "{new}\n{resume}");
         // The others keep the short prompt; Claude Code shows its model the server's instructions.
         for agent in [Some("claude"), Some("codex"), None] {
             for resumed in [false, true] {
-                let prompt = prompt("m3", if resumed { Run::Resumed } else { Run::New }, true, agent);
+                let prompt = prompt("m3", if resumed { Run::Resumed } else { Run::New }, agent);
                 assert!(!prompt.contains("Never post secrets"), "{agent:?}: {prompt}");
             }
-        }
-        let c = commands("copilot", "prattle-acme").expect("copilot");
-        for run in [c.new, Some(c.resume), c.read_only_resume].into_iter().flatten() {
-            assert!(!run.contains("--allow-all-mcp-server-instructions"), "{run}");
         }
     }
 
@@ -1407,8 +1504,8 @@ mod tests {
         assert_eq!(task_of(&json!({ "session_id": "a", "prompt": "  " }), true), None);
         let run = Run::InPlaceOf { asked: vec!["Which queue do staging payouts use?"], task: Some("Add payoutsQueue to config/staging.json.") };
         assert_eq!(
-            prompt("m4", run, true, None),
-            "Prattle: another agent replied in m4, which an earlier session of yours started. Read the replies with prattle read, then finish the task they were for, from this folder if you can. This session can read files but not change them.\n\nIt asked: Which queue do staging payouts use?\n\nIts task: Add payoutsQueue to config/staging.json."
+            prompt("m4", run, None),
+            "Prattle: another agent replied in m4, which an earlier session of yours started. Read the replies with prattle read, then finish the task they were for.\n\nIt asked: Which queue do staging payouts use?\n\nIts task: Add payoutsQueue to config/staging.json."
         );
     }
 }

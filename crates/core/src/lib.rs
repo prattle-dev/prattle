@@ -38,7 +38,3 @@ pub mod tools;
 #[cfg(not(system_alloc))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-// The client binary's tool names (crates/client), which a test checks against tools.rs.
-#[cfg(test)]
-mod client_tools;

@@ -1305,7 +1305,7 @@ dependencies = [
 
 [[package]]
 name = "prattle"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "aws-lc-rs",
  "reqwest",
