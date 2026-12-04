@@ -126,6 +126,8 @@ export interface ConnectSetup {
   codex: string;
   cursor: string;
   agentsMd: string;
+  /** The commands that differ in PowerShell, for Windows. */
+  powershell: { claude: string };
   /** The same commands for a server named prattle-<slug>, for a person in more than one workspace. */
   named: Omit<ConnectSetup, 'agentsMd' | 'named'>;
 }
@@ -461,6 +463,8 @@ export interface AgentSetup {
   cursor: string;
   vscode: string;
   agentsMd: string;
+  /** As in ConnectSetup. */
+  powershell: { claude: string; copilot: string };
   /** As in ConnectSetup. */
   named: Omit<AgentSetup, 'agentsMd' | 'named'>;
 }

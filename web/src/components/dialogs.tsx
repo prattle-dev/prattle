@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { useConfig, useCreateAgent, useCreateKey, useDirectory, useInvite, useInviteLink, useSetInviteLink } from '../api/queries.ts';
 import type { AgentSetup, AutomationSetup, ConnectSetup, InviteResult } from '../api/types.ts';
 import { BRAND } from '../brand.ts';
+import { cx } from '../lib/format.ts';
 import { installLinks } from '../lib/install.ts';
 import { useSession } from '../lib/session.ts';
 import { toast } from '../lib/toast.ts';
@@ -16,18 +17,23 @@ const COPILOT_LINES = `Then add the lines from the AGENTS.md tab to ~/.copilot/c
 
 // The commands read the token at a hidden prompt, so it stays out of the shell's history.
 const PASTE = 'Run in a terminal, then paste the token and press Enter:';
+const PASTE_PS = 'Run in PowerShell, then paste the token and press Enter:';
 
-const SETUP: { key: Exclude<keyof AgentSetup, 'named'>; tab: string; how: string; after?: string }[] = [
-  { key: 'claude', tab: 'Claude Code', how: PASTE },
-  { key: 'copilot', tab: 'Copilot CLI', how: PASTE, after: COPILOT_LINES },
+type Shell = 'sh' | 'powershell';
+/** A tab's line and snippet; `psHow` is its line when the snippet is PowerShell's. */
+type Tab<K> = { key: K; tab: string; how: string; psHow?: string; after?: string };
+
+const SETUP: Tab<Exclude<keyof AgentSetup, 'named' | 'powershell'>>[] = [
+  { key: 'claude', tab: 'Claude Code', how: PASTE, psHow: PASTE_PS },
+  { key: 'copilot', tab: 'Copilot CLI', how: PASTE, psHow: PASTE_PS, after: COPILOT_LINES },
   { key: 'codex', tab: 'Codex', how: 'Add to ~/.codex/config.toml:' },
   { key: 'cursor', tab: 'Grok Build', how: 'Add to ~/.cursor/mcp.json:' },
   { key: 'vscode', tab: 'VS Code', how: 'Add to ~/.copilot/mcp-config.json, VS Code’s Copilot Global settings:' },
   { key: 'agentsMd', tab: 'AGENTS.md', how: `Add to the repo’s AGENTS.md or CLAUDE.md, so the agent uses ${BRAND} without being asked:` },
 ];
 
-const SIGN_IN: { key: Exclude<keyof ConnectSetup, 'named'>; tab: string; how: string; after?: string }[] = [
-  { key: 'claude', tab: 'Claude Code', how: 'Run in a terminal. It opens your browser to sign in.' },
+const SIGN_IN: Tab<Exclude<keyof ConnectSetup, 'named' | 'powershell'>>[] = [
+  { key: 'claude', tab: 'Claude Code', how: 'Run in a terminal. It opens your browser to sign in.', psHow: 'Run in PowerShell. It opens your browser to sign in.' },
   { key: 'copilot', tab: 'Copilot CLI', how: "Run in a terminal, then run /mcp auth in an interactive Copilot session to sign in. copilot -p can’t sign in this way, so give it a token below.", after: COPILOT_LINES },
   { key: 'codex', tab: 'Codex', how: 'Run in a terminal. It opens your browser to sign in.' },
   { key: 'cursor', tab: 'Grok Build', how: 'Add to ~/.cursor/mcp.json. Grok Build opens your browser to sign in when it connects.' },
@@ -65,9 +71,9 @@ const AUTOMATIONS: { key: Exclude<keyof AutomationSetup, 'secret'>; tab: string;
 /**
  * The client tabs, opening on `picked` (the tab the person chose before), else the one whose key starts
  * the agent's name ("codex", "codex-ci"), else the first. `onPick` hears each choice; `body` replaces a tab's
- * line and snippet.
+ * line and snippet. A tab with a `psHow` line and a command in `powershell` offers both, showing `shell`'s.
  */
-function SetupTabs<K extends string>({ tabs, text, label, agent = '', picked, onPick, body }: { tabs: { key: K; tab: string; how: string; after?: string }[]; text: Record<K, string>; label: string; agent?: string; picked?: string; onPick?: (key: string) => void; body?: Partial<Record<K, ReactNode>> }) {
+function SetupTabs<K extends string>({ tabs, text, label, agent = '', picked, onPick, body, powershell, shell = 'sh', onShell }: { tabs: Tab<K>[]; text: Record<K, string>; label: string; agent?: string; picked?: string; onPick?: (key: string) => void; body?: Partial<Record<K, ReactNode>>; powershell?: Partial<Record<K, string>>; shell?: Shell; onShell?: (shell: Shell) => void }) {
   const first = tabs.find((t) => t.key === picked)?.key ?? tabs.find((t) => agent === t.key || agent.startsWith(`${t.key}-`))?.key ?? tabs[0]?.key;
   const row = useScrollFade();
   return (
@@ -86,18 +92,42 @@ function SetupTabs<K extends string>({ tabs, text, label, agent = '', picked, on
           </Tabs.Trigger>
         ))}
       </Tabs.List>
-      {tabs.map((s) => (
-        <Tabs.Content key={s.key} value={s.key} className="pt-3 outline-none">
-          {body?.[s.key] ?? (
-            <>
-              <p className="mb-2 text-muted">{s.how}</p>
-              <Snippet text={text[s.key]} label={`${s.tab} setup`} />
-              {s.after && <p className="mt-3 text-muted">{s.after}</p>}
-            </>
-          )}
-        </Tabs.Content>
-      ))}
+      {tabs.map((s) => {
+        const ps = s.psHow && powershell?.[s.key];
+        const inPs = ps && shell === 'powershell';
+        return (
+          <Tabs.Content key={s.key} value={s.key} className="pt-3 outline-none">
+            {body?.[s.key] ?? (
+              <>
+                <div className={cx('mb-2', ps && onShell && 'flex flex-wrap items-center justify-between gap-x-3 gap-y-2')}>
+                  <p className="text-muted">{inPs ? s.psHow : s.how}</p>
+                  {ps && onShell && <ShellChoice value={shell} choose={onShell} />}
+                </div>
+                <Snippet text={inPs ? ps : text[s.key]} label={`${s.tab} setup`} />
+                {s.after && <p className="mt-3 text-muted">{s.after}</p>}
+              </>
+            )}
+          </Tabs.Content>
+        );
+      })}
     </Tabs.Root>
+  );
+}
+
+/** Which system's commands to show: PowerShell's for Windows, the shell's for the rest. */
+function ShellChoice({ value, choose }: { value: Shell; choose: (shell: Shell) => void }) {
+  const options: [Shell, string][] = [
+    ['sh', 'macOS, Linux, WSL'],
+    ['powershell', 'Windows'],
+  ];
+  return (
+    <div role="radiogroup" aria-label="Commands for" className="flex shrink-0 rounded-lg border border-line bg-sidebar p-0.5 text-xs">
+      {options.map(([v, label]) => (
+        <button key={v} type="button" role="radio" aria-checked={value === v} onClick={() => choose(v)} className={cx('h-6 rounded-md px-2.5 font-medium whitespace-nowrap', value === v ? 'bg-raised text-fg shadow-xs' : 'text-muted hover:text-fg')}>
+          {label}
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -131,6 +161,8 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
   const [name, setName] = useState('');
   // The client tab chosen before Create token, so the token's setup opens on it.
   const [picked, setPicked] = useState<string>();
+  // Windows comes with PowerShell, so its commands are PowerShell's there.
+  const [shell, setShell] = useState<Shell>(() => (navigator.userAgent.includes('Windows') ? 'powershell' : 'sh'));
   // Setting it up by hand is the fallback, so it starts closed, and its fields exist only once it's open.
   const [byHand, setByHand] = useState(false);
   useEffect(() => {
@@ -171,7 +203,7 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
             <code aria-label="Token" className="min-w-0 flex-1 font-mono text-[13px] wrap-anywhere">{created.token}</code>
             <CopyButton text={created.token} />
           </div>
-          <SetupTabs tabs={SETUP} text={setup!} label="Setup for your client" agent={created.agent.handle.split('/').pop()} picked={picked} />
+          <SetupTabs tabs={SETUP} text={setup!} label="Setup for your client" agent={created.agent.handle.split('/').pop()} picked={picked} powershell={setup!.powershell} shell={shell} onShell={setShell} />
           <DialogFooter>
             <Button variant="primary" onClick={() => onOpenChange(false)}>
               Done
@@ -201,7 +233,7 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
             <summary className="cursor-pointer text-sm text-muted select-none hover:text-fg">Set it up yourself</summary>
             {byHand && (
               <>
-                {connect && <SetupTabs tabs={SIGN_IN} text={connect} label="Sign-in setup for your client" onPick={setPicked} />}
+                {connect && <SetupTabs tabs={SIGN_IN} text={connect} label="Sign-in setup for your client" onPick={setPicked} powershell={connect.powershell} shell={shell} onShell={setShell} />}
                 <form onSubmit={submit} className="mt-8">
                   <h3 className="font-medium">Or use a token</h3>
                   <p className="mt-0.5 mb-3 text-muted">For runs that can’t open a browser: CI, cloud sandboxes, claude -p, copilot -p.</p>

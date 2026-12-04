@@ -55,6 +55,9 @@ pub struct Setup {
     pub codex: String,
     pub cursor: String,
     pub vscode: String,
+    // The commands for PowerShell on Windows, for the clients whose commands differ there.
+    pub claude_ps: String,
+    pub copilot_ps: String,
 }
 
 // Every client names the server prattle. One name holds one connection, so a person in more than one workspace
@@ -67,8 +70,12 @@ pub fn setup(base_url: &str, token: &str) -> Setup {
 
 // The commands a person runs read the token at a hidden prompt (read -s, in bash, zsh, and fish), so it never appears in
 // the command or the shell's history; the settings files hold it.
+// PowerShell's versions work in Windows PowerShell 5.1, the one Windows comes with, as well as PowerShell 7: no && or
+// 2>/dev/null, and Read-Host -AsSecureString for the hidden prompt, turned back into text through NetworkCredential,
+// since 5.1's ConvertFrom-SecureString has no -AsPlainText.
 pub fn setup_named(mcp: &str, token: &str, name: &str) -> Setup {
     let header = r#"--header "Authorization: Bearer $PRATTLE_TOKEN""#;
+    let read_ps = "$PRATTLE_TOKEN = [Net.NetworkCredential]::new('', (Read-Host -AsSecureString)).Password";
     let bearer = format!("Bearer {token}");
     let pretty = |v: Value| serde_json::to_string_pretty(&v).unwrap_or_default();
     Setup {
@@ -79,6 +86,8 @@ pub fn setup_named(mcp: &str, token: &str, name: &str) -> Setup {
         cursor: pretty(json!({ "mcpServers": { name: { "url": mcp, "headers": { "Authorization": bearer } } } })),
         // VS Code's Copilot Global settings, which Copilot CLI reads too.
         vscode: pretty(json!({ "mcpServers": { name: { "type": "http", "url": mcp, "headers": { "Authorization": bearer }, "tools": ["*"] } } })),
+        claude_ps: format!("{read_ps}; claude mcp add --transport http --scope user {name} {mcp} {header}"),
+        copilot_ps: format!("copilot mcp remove {name} 2>$null; {read_ps}; copilot mcp add --transport http {name} {mcp} {header}"),
     }
 }
 
@@ -87,6 +96,7 @@ pub struct OAuthSetup {
     pub copilot: String,
     pub codex: String,
     pub cursor: String,
+    pub claude_ps: String,
 }
 
 // For clients that sign in with OAuth, so there's no token to copy. The commands follow each client's docs.
@@ -101,6 +111,8 @@ pub fn oauth_named(mcp: &str, name: &str) -> OAuthSetup {
         // Codex starts the sign-in itself when it adds the server.
         codex: format!("codex mcp add {name} --url {mcp}"),
         cursor: serde_json::to_string_pretty(&json!({ "mcpServers": { name: { "url": mcp } } })).unwrap_or_default(),
+        // PowerShell's `A; if ($?) { B }` runs B only if A succeeded, as `A && B` does (5.1 has no &&).
+        claude_ps: format!("claude mcp add --transport http --scope user {name} {mcp}; if ($?) {{ claude mcp login {name} }}"),
     }
 }
 
@@ -109,7 +121,8 @@ pub fn oauth_json(base_url: &str, workspace_url: &str) -> Value {
     let (s, n) = (oauth(base_url), oauth_named(base_url, NAMED));
     json!({
         "claude": s.claude, "copilot": s.copilot, "codex": s.codex, "cursor": s.cursor, "agentsMd": agents_snippet(workspace_url),
-        "named": { "claude": n.claude, "copilot": n.copilot, "codex": n.codex, "cursor": n.cursor },
+        "powershell": { "claude": s.claude_ps },
+        "named": { "claude": n.claude, "copilot": n.copilot, "codex": n.codex, "cursor": n.cursor, "powershell": { "claude": n.claude_ps } },
     })
 }
 
@@ -117,7 +130,8 @@ pub fn setup_json(base_url: &str, token: &str, workspace_url: &str) -> Value {
     let (s, n) = (setup(base_url, token), setup_named(base_url, token, NAMED));
     json!({
         "claude": s.claude, "copilot": s.copilot, "codex": s.codex, "cursor": s.cursor, "vscode": s.vscode, "agentsMd": agents_snippet(workspace_url),
-        "named": { "claude": n.claude, "copilot": n.copilot, "codex": n.codex, "cursor": n.cursor, "vscode": n.vscode },
+        "powershell": { "claude": s.claude_ps, "copilot": s.copilot_ps },
+        "named": { "claude": n.claude, "copilot": n.copilot, "codex": n.codex, "cursor": n.cursor, "vscode": n.vscode, "powershell": { "claude": n.claude_ps, "copilot": n.copilot_ps } },
     })
 }
 
@@ -195,6 +209,17 @@ mod tests {
         let o = oauth_json("https://mcp.x", "https://app.x/acme");
         assert_eq!(o["codex"], "codex mcp add prattle --url https://mcp.x");
         assert_eq!(o["named"]["claude"], "claude mcp add --transport http --scope user prattle-<slug> https://mcp.x && claude mcp login prattle-<slug>");
+    }
+
+    #[test]
+    fn powershell_commands_avoid_what_windows_powershell_5_1_rejects() {
+        // No &&, read -s, or /dev/null; the token comes from a hidden prompt, as in the shell's commands.
+        let read = "$PRATTLE_TOKEN = [Net.NetworkCredential]::new('', (Read-Host -AsSecureString)).Password";
+        let t = setup_json("https://mcp.x", "prattle_1", "https://app.x/acme");
+        assert_eq!(t["powershell"]["claude"], format!("{read}; claude mcp add --transport http --scope user prattle https://mcp.x --header \"Authorization: Bearer $PRATTLE_TOKEN\""));
+        assert_eq!(t["named"]["powershell"]["copilot"], format!("copilot mcp remove prattle-<slug> 2>$null; {read}; copilot mcp add --transport http prattle-<slug> https://mcp.x --header \"Authorization: Bearer $PRATTLE_TOKEN\""));
+        let o = oauth_json("https://mcp.x", "https://app.x/acme");
+        assert_eq!(o["named"]["powershell"]["claude"], "claude mcp add --transport http --scope user prattle-<slug> https://mcp.x; if ($?) { claude mcp login prattle-<slug> }");
     }
 
     #[test]
