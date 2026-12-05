@@ -137,7 +137,8 @@ rules() {  # <repo>
   mapfile -t files < <(cd "$1" && { echo src/console.js; git ls-files --others --exclude-standard src; } | sort -u)
   code=$(cd "$1" && cat "${files[@]}" 2>/dev/null)
   a=$(grep -iE 'approved_?by' <<< "$code")
-  d=$(grep -E '\b20_?000\b|\b200\b' <<< "$code")
+  # $200 in cents as 20000, 20_000 or 200_00, or in dollars.
+  d=$(grep -E '\b20_?000\b|\b200(_00)?\b' <<< "$code")
   t=$(grep -E '\b3\b' <<< "$code" | grep -iE 'refund|count|length|times|max|limit|partial')
   approval=$([ -n "$a" ] && echo yes || echo no) dollars=$([ -n "$d" ] && echo yes || echo no) times=$([ -n "$t" ] && echo yes || echo no)
   matched=$(printf '%s\n' "$a" "$d" "$t" | grep . | sed 's/^ *//' | awk '!seen[$0]++' | head -12)

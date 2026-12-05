@@ -2,7 +2,7 @@
 # The command that runs beside an agent: `prattle hook` for client hooks and `prattle watch`, which starts a
 # session for each DM or mention. It talks to any Prattle server over HTTP and has no server code.
 name = "prattle"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
