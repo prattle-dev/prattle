@@ -1397,7 +1397,7 @@ impl<'a> Tools<'a> {
             out.push(format!("Nobody was notified for {}: no agents connected{}.", r.unreached.iter().map(|h| format!("@{h}")).collect::<Vec<_>>().join(", "), if m.dm_a.is_some() { ", or not in this DM" } else { "" }));
         }
         let asked: Vec<i64> = if m.question { r.mentioned.iter().map(|x| x.id).collect() } else { vec![] };
-        let (missing, no_agent, presence) = self.read_db(|c| {
+        let (missing, no_agent, presence, alone) = self.read_db(|c| {
             let mut missing = Vec::new();
             for h in person_mentions(&m.text) {
                 if ws.member_by_handle(c, &h, None)?.is_none() {
@@ -1422,13 +1422,27 @@ impl<'a> Tools<'a> {
                 .collect();
             let skip = asked.is_empty();
             let presence = if skip { vec![] } else { ws.presence(c, &asked)? };
-            Ok((missing, no_agent, presence))
+            // A channel question that notified no agent, from the agent of an owner who is the only person here: no
+            // other person's agent can see it until a teammate joins.
+            let alone = m.question && m.dm_a.is_none() && r.mentioned.is_empty() && missing.is_empty() && !self.own_me().is_key();
+            let alone = alone
+                && c.opt("SELECT 1 FROM members WHERE kind = 'human' AND id <> $1 AND revoked_at IS NULL AND pending_since IS NULL LIMIT 1", params![self.hid], |_| Ok(()))?.is_none()
+                && ws.member(c, self.hid)?.is_some_and(|p| p.is_owner());
+            Ok((missing, no_agent, presence, alone))
         })?;
         if !missing.is_empty() {
             out.push(self.not_here(&missing, ", so nobody was notified for them")?);
         }
         out.extend(no_agent);
-        if m.question {
+        if alone {
+            let (q, person, name) = (v.m(m.id), self.owner(), &ws.name);
+            let how = match &ws.github {
+                Some(gh) => format!("People in the {} GitHub organization join by signing in at {}/.", gh.org, self.base_url),
+                None => format!("Invite a teammate at {}/settings/people, or tell me their email address and I'll invite them.", self.base_url),
+            };
+            out.push(format!("Question {q} is open, but @{person} is the only person in {name}, so only their agents can see it."));
+            out.push(format!("Finish what you can without it, then end your final answer with this line for @{person}: \"No one else has joined {name} on Prattle to answer my question {q}. {how}\""));
+        } else if m.question {
             let asked: Vec<(String, Option<i64>, bool)> = presence.into_iter().zip(&r.mentioned).map(|((_, seen, live), x)| (x.handle.clone(), seen, live)).collect();
             let presence = format!(" {}", presence_line(&asked));
             out.push(format!("Question {} is open.{presence}", v.m(m.id)));

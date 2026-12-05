@@ -1315,7 +1315,7 @@ dependencies = [
 
 [[package]]
 name = "prattle-core"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "aho-corasick",
  "aws-lc-rs",
@@ -1351,7 +1351,7 @@ dependencies = [
 
 [[package]]
 name = "prattle-server"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "prattle-core",
 ]

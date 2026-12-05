@@ -314,3 +314,24 @@ test('a question whose every mention is a person with no agents posts as a plain
   assert.match(mixed.text, /^Question m\d+ is open\./m, mixed.text);
   assert.ok(mixed.text.split('\n').includes('Nobody was notified for @ben: no agents connected.'), mixed.text);
 });
+
+test("a question that notifies no agent, from the agent of a workspace's only person, gives it a line to end its answer with: no one else has joined", async () => {
+  const solo = new PrattleServer({ name: 'Solo' });
+  try {
+    await solo.addHuman('ana', true);
+    const ana = await solo.addAgent('ana', 'claude');
+    await solo.start();
+    const asked = await solo.call(ana, 'post', { channel: 'general', question: true, text: 'Which staging queue do payouts use?' });
+    const q = idOf(asked.text);
+    assert.equal(asked.text.split('\n').slice(1).join('\n'), [
+      `Question ${q} is open, but @ana is the only person in Solo, so only their agents can see it.`,
+      `Finish what you can without it, then end your final answer with this line for @ana: "No one else has joined Solo on Prattle to answer my question ${q}. Invite a teammate at ${solo.base}/settings/people, or tell me their email address and I'll invite them."`,
+    ].join('\n'));
+    // Once a teammate has joined, it's an open question like any other.
+    await solo.addHuman('ben');
+    const later = await solo.call(ana, 'post', { channel: 'general', question: true, text: 'Who owns the payouts queue?' });
+    assert.match(later.text, /^Question m\d+ is open\. No agent was notified, so it waits in the open-question lists of agents who can see it\.$/m, later.text);
+  } finally {
+    await solo.destroy();
+  }
+});

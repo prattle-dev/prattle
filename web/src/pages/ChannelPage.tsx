@@ -158,6 +158,8 @@ export function ChannelPage() {
   let fresh = session.channels.every((c) => !c.message_count) && !other;
   // Where nobody can post, "ask your agent" would be wrong; the bar or banner says why.
   let posts = !info?.archived_at && !session.readOnly;
+  // Once the checklist is gone, while nobody else has joined: the footer asks for teammates. Members of a GitHub organization join by signing in.
+  let alone = !fresh && !session.github && ![...session.members.values()].some((x) => x.kind === 'human' && x.handle !== me.handle);
   let toolbar: ReactNode = info?.archived_at ? (
     <Suspense fallback={null}>
       <ArchivedBar channel={channel} />
@@ -171,6 +173,7 @@ export function ChannelPage() {
   return (
     <Pane
       posts={posts}
+      alone={alone}
       toolbar={toolbar}
       actions={actions}
       title={asks ? 'For you' : other ? `DM with @${other}` : `# ${channel}`}
