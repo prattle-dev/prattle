@@ -8,6 +8,7 @@
 //                                            or --only audit for the advisory check alone
 //   npm run sanitize -- --skip bench,miri    leave out parts: build, unit, suite, bench, miri, audit
 //   npm run sanitize -- --baseline           also run the load test against the release build
+//   npm run sanitize -- --keep               keep the builds, for a later run with --skip build
 //   npm run sanitize -- --plan <file.json>   check another crate built on this server's library, as PLAN's
 //                                            fields say; a plan with "record" records a full pass
 //   npm run sanitize -- --names              only check that every test the plan names for Miri exists, as
@@ -16,7 +17,9 @@
 // What it checks is PLAN: this workspace's prattle-server by default. Both builds use the nightly Rust
 // pinned in NIGHTLY with -Zbuild-std, so the standard library is instrumented too (ThreadSanitizer reports
 // false races without it), with debug assertions and overflow checks on, and go to
-// target/sanitize/<plan>/<address|thread>/, apart from the normal builds.
+// target/sanitize/<plan>/<address|thread>/, apart from the normal builds. Each is 5 to 30 GB, so once a
+// run writes its summary it deletes them and Miri's build (target/sanitize/<plan>/miri/), keeping the logs,
+// unless --keep; the next run rebuilds them in minutes.
 // AddressSanitizer includes LeakSanitizer on Linux; macOS on Arm has no leak checking, so there it runs
 // with detect_leaks=0. The C code in dependencies (aws-lc) isn't instrumented, and the server keeps the
 // system allocator under a sanitizer instead of mimalloc (build.rs).
@@ -164,9 +167,9 @@ type Part = (typeof PARTS)[number];
 
 const only = value('--only');
 const skip = new Set((value('--skip') ?? '').split(',').filter(Boolean));
-const known = new Set(['--only', '--skip', '--baseline', '--plan', '--names', only, value('--skip'), value('--plan')]);
+const known = new Set(['--only', '--skip', '--baseline', '--keep', '--plan', '--names', only, value('--skip'), value('--plan')]);
 if ((only && only !== 'audit' && !BUILDS.includes(only as Build)) || [...skip].some((p) => !PARTS.includes(p as Part)) || args.some((a) => !known.has(a))) {
-  console.error('Usage: npm run sanitize -- [--only address|thread|audit] [--skip build,unit,suite,bench,miri,audit] [--baseline] [--plan <file.json>] [--names]');
+  console.error('Usage: npm run sanitize -- [--only address|thread|audit] [--skip build,unit,suite,bench,miri,audit] [--baseline] [--keep] [--plan <file.json>] [--names]');
   process.exit(2);
 }
 // Each Miri test, as `module::tests::name`, is a `fn name(` in its module's file (module.rs, or the file a
@@ -194,6 +197,15 @@ const builds = BUILDS.filter((b) => !only || b === only);
 const baseline = args.includes('--baseline');
 const miri = !skip.has('miri') && only !== 'audit' && MIRI_TESTS.length > 0;
 const audit = !skip.has('audit');
+// Called once the summary is written, on a pass or a failure.
+function removeBuilds() {
+  if (args.includes('--keep')) return;
+  rmSync(join(OUT, 'miri'), { recursive: true, force: true });
+  for (const build of BUILDS) {
+    const dir = join(OUT, build);
+    for (const entry of existsSync(dir) ? readdirSync(dir) : []) if (entry !== 'logs' && !entry.endsWith('.log')) rmSync(join(dir, entry), { recursive: true, force: true });
+  }
+}
 
 // The children running now, so a stop reaches them and their own cleanup (Postgres, VersityGW, servers) runs.
 const children = new Set<ChildProcess>();
@@ -318,6 +330,7 @@ if (PLAN.python) {
   if (r.code !== 0) {
     const failed = `Python tests in ${PLAN.python} exited ${r.code}, so the deploy would refuse this commit (${log})`;
     writeFileSync(join(OUT, 'summary.md'), `# Sanitizer run: FAILED\n\n## Failures\n\n- ${failed}\n`);
+    removeBuilds();
     console.error(`${tail(r.output)}\n\n${failed}`);
     process.exit(1);
   }
@@ -459,8 +472,8 @@ for (const build of builds) {
       continue;
     }
   }
-  if (!existsSync(bin)) throw new Error(`No sanitized server at ${bin}; run without --skip build.`);
-  if (!existsSync(client)) throw new Error(`No sanitized client at ${client}; run without --skip build.`);
+  if (!existsSync(bin)) throw new Error(`No sanitized server at ${bin}; run without --skip build, or keep a run's builds with --keep.`);
+  if (!existsSync(client)) throw new Error(`No sanitized client at ${client}; run without --skip build, or keep a run's builds with --keep.`);
 
   if (!skip.has('unit')) {
     for (const crate of PLAN.units) {
@@ -550,6 +563,7 @@ const summary = [
   ...(failures.length ? [`## Failures\n\n${failures.map((f) => `- ${f}`).join('\n')}`] : []),
 ].join('\n\n');
 writeFileSync(join(OUT, 'summary.md'), `${summary}\n`);
+removeBuilds();
 console.log(`\n${summary}\n\nSummary: ${join(OUT, 'summary.md')}`);
 if (!failures.length) {
   if (!unrecorded && (git('rev-parse', 'HEAD') !== head || git('status', '--porcelain'))) unrecorded = 'the checkout changed during the run';
