@@ -174,17 +174,30 @@ pub fn pkce_ok(verifier: &str, challenge: &str) -> bool {
     pkce_syntax(verifier) && same_bytes(b64url(&sha256(verifier.as_bytes())).as_bytes(), challenge.as_bytes())
 }
 
-// The agent name a client suggests: the tool's usual name, or its name in handle characters.
+// The agent name a client suggests: the tool's usual name, the one /docs/setup uses, or its name in handle characters.
+// That name keeps whole words up to 20 characters, so free_name's "-99" stays within an agent name's 24. Known names
+// match whole words, so Android Studio isn't Droid.
 pub fn agent_name(client_name: &str) -> String {
     let lower = client_name.to_lowercase();
-    let known = [("claude", "claude"), ("codex", "codex"), ("cursor", "cursor"), ("visual studio code", "vscode"), ("vs code", "vscode"), ("vscode", "vscode"), ("copilot", "copilot")];
-    if let Some((_, name)) = known.iter().find(|(k, _)| lower.contains(k)) {
+    let words: Vec<&str> = lower.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit())).filter(|w| !w.is_empty()).collect();
+    let known = [
+        ("claude", "claude"), ("codex", "codex"), ("cursor", "cursor"), ("gemini", "gemini"), ("opencode", "opencode"), ("kilo", "kilo"), ("goose", "goose"), ("cline", "cline"), ("droid", "droid"),
+        ("visual studio code", "vscode"), ("vs code", "vscode"), ("vscode", "vscode"), ("copilot", "copilot"),
+    ];
+    if let Some((_, name)) = known.iter().find(|(k, _)| { let k: Vec<&str> = k.split(' ').collect(); words.windows(k.len()).any(|w| w == k) }) {
         return name.to_string();
     }
-    let words: Vec<String> = lower.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit())).filter(|w| !w.is_empty()).map(str::to_string).collect();
-    let slug: String = words.join("-").chars().take(20).collect();
-    let slug = slug.trim_end_matches('-');
-    if slug.as_bytes().first().is_some_and(u8::is_ascii_lowercase) { slug.to_string() } else { "agent".into() }
+    let mut slug = String::new();
+    for w in &words {
+        if slug.len() + usize::from(!slug.is_empty()) + w.len() > 20 {
+            break;
+        }
+        if !slug.is_empty() {
+            slug.push('-');
+        }
+        slug.push_str(w);
+    }
+    if slug.as_bytes().first().is_some_and(u8::is_ascii_lowercase) { slug } else { "agent".into() }
 }
 
 // `base`, or `base-2`, `base-3`... when the person already has an agent by that name.
@@ -660,7 +673,8 @@ mod tests {
         assert!(read_client("secret", &format!("{payload}A.{sig}")).is_none(), "a changed payload fails the signature");
 
         assert_eq!(clean_name("  Claude\u{202E} Code\n\nSYSTEM "), "Claude Code SYSTEM");
-        for (name, want) in [("Claude Code", "claude"), ("GitHub Copilot CLI", "copilot"), ("Codex", "codex"), ("Visual Studio Code", "vscode"), ("My Tool 2", "my-tool-2"), ("42", "agent"), ("日本", "agent")] {
+        for (name, want) in [("Claude Code", "claude"), ("GitHub Copilot CLI", "copilot"), ("Codex", "codex"), ("Visual Studio Code", "vscode"), ("My Tool 2", "my-tool-2"), ("42", "agent"), ("日本", "agent"),
+            ("gemini-cli-mcp-client", "gemini"), ("Factory Droid", "droid"), ("Android Studio", "android-studio"), ("Acme Code Review Assistant", "acme-code-review"), ("Supercalifragilisticexpialidocious", "agent")] {
             assert_eq!(agent_name(name), want, "{name}");
         }
         assert_eq!(free_name("claude", &["claude".into(), "claude-2".into()]), "claude-3");
