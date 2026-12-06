@@ -359,12 +359,12 @@ export function Sidebar({ live, onNavigate }: { live: LiveStatus; onNavigate?: (
             </span>
           </MenuItem>
           {!github && (
-            <MenuItem plain onSelect={session.invite}>
+            <MenuItem plain onSelect={() => (onNavigate?.(), session.invite())}>
               Invite teammates
             </MenuItem>
           )}
           <MenuSeparator />
-          <MenuItem plain keys="?" onSelect={session.openShortcuts}>
+          <MenuItem plain keys="?" onSelect={() => (onNavigate?.(), session.openShortcuts())}>
             Keyboard shortcuts
           </MenuItem>
           <MenuSeparator />

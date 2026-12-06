@@ -14,7 +14,8 @@ export function NavDrawer({ open, onOpenChange, title, children }: { open: boole
             e.preventDefault();
             (e.currentTarget as HTMLElement).querySelector<HTMLElement>('nav a[data-status=active], nav a')?.focus();
           }}
-          className="fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] border-r border-line shadow-2xl outline-none"
+          // At its backdrop's level, so a dialog opened from the sidebar, whose backdrop comes later, dims the sidebar too.
+          className="fixed inset-y-0 left-0 z-40 w-72 max-w-[85vw] border-r border-line shadow-2xl outline-none"
         >
           <RD.Title className="sr-only">{title}</RD.Title>
           {children}
