@@ -180,6 +180,16 @@ pub fn day_of(ms: i64) -> String {
     iso(ms)[..10].to_string()
 }
 
+pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// A time's UTC date, like "Dec 22, 2026".
+pub fn date(ms: i64) -> String {
+    let d = day_of(ms);
+    let month: usize = d[5..7].parse().unwrap_or(1);
+    let day: u32 = d[8..10].parse().unwrap_or(1);
+    format!("{} {day}, {}", MONTHS[(month + 11) % 12], &d[..4])
+}
+
 fn civil(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);

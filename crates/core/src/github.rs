@@ -29,7 +29,7 @@ pub struct GitHubOrg {
 
 const CHECK_MS: i64 = 10 * 60_000;
 
-pub type Fallible<T> = Result<T, String>;
+type Fallible<T> = Result<T, String>;
 
 struct Call {
     status: u16,

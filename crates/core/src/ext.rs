@@ -266,10 +266,6 @@ pub trait Policy: Send + Sync + Any {
     fn agent_limits<'a>(&self, _ws: &'a Workspace, _me: &Member) -> Option<Vec<crate::rates::Limit<'a>>> {
         None
     }
-    // After an agent's request passed the minute limits.
-    fn agent_counted(&self, _ws: &Workspace) -> R<()> {
-        Ok(())
-    }
     // A daily allowance of `field` (a usage column: posts, reactions, files, bytes) as `me` has it.
     fn daily(&self, _ws: &Workspace, _me: &Member, _field: &str, max: f64) -> f64 {
         max

@@ -32,7 +32,7 @@ const BUSY: &str = "Prattle is busy storing other files. Try again in a minute."
 // PRATTLE_FILE_LINK_BASE: the address agents' download links use in place of this server's own, such as
 // a CDN in front of the app, so downloads leave through it. Unset, links use the server's address.
 static LINK_BASE: LazyLock<Option<(String, String)>> = LazyLock::new(|| {
-    let raw = std::env::var("PRATTLE_FILE_LINK_BASE").ok().filter(|v| !v.is_empty())?;
+    let raw = js::env("PRATTLE_FILE_LINK_BASE")?;
     let url = raw.trim_end_matches('/').to_string();
     let host = crate::http::url_host(&url).filter(|_| url.starts_with("http://") || url.starts_with("https://"))?;
     Some((url, host.to_ascii_lowercase()))
@@ -623,12 +623,7 @@ pub async fn view(s: &Arc<Server>, req: &Req, id: i64) -> R<Response> {
     if crate::http::from_another_site(req) {
         return fail(OPEN_IN_PRATTLE, 403);
     }
-    let me = authenticate(s, req, true).await?.expect("required");
-    s.ws.standing(&me, &s.base_url(req))?;
-    if me.person.pending {
-        return fail(format!("An owner of {} needs to approve you first.", s.ws.name), 403);
-    }
-    touch(s, &me, None).await?;
+    let me = crate::http::signed_in(s, req, true).await?;
     let (ws, download) = (s.ws.clone(), format!("{}/api/files/{id}?inline=1", s.base_url(req)));
     let body = blocking(move || {
         let found = ws.db.read(|c| ws.file(c, id))?.filter(|f| f.ready && !f.deleted);

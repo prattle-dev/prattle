@@ -76,7 +76,7 @@ test('settings hold only approval, and the roles are owner and member, with a st
   const ignored = await post('/api/settings', { windowDays: 7, methods: ['email'], memberInvites: false }, cookies.olivia);
   assert.deepEqual([ignored.status, ignored.body.changed], [200, []]);
   // Adam's stored role is admin, so he can do anything an owner can.
-  assert.deepEqual((await post('/api/settings', { approval: true }, cookies.adam)).body.changed, ['approval for joins: off → on']);
+  assert.deepEqual((await post('/api/settings', { approval: true }, cookies.adam)).body, { changed: ['approval for joins: off → on'] });
   await post('/api/settings', { approval: false }, cookies.adam);
   assert.equal((await post('/api/settings', { approval: true }, cookies.mia)).body.error, 'Only owners can change sign-in settings.');
   assert.equal((await post('/api/people/approve', { handle: 'cara' }, cookies.mia)).body.error, 'Only owners can approve people.');

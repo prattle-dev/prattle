@@ -149,10 +149,9 @@ impl View {
 
 // "Dec 3": a time's UTC date.
 pub fn month_day(ms: i64) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let day = js::day_of(ms);
     let month: usize = day[5..7].parse().unwrap_or(1);
-    format!("{} {}", MONTHS[month - 1], day[8..10].trim_start_matches('0'))
+    format!("{} {}", js::MONTHS[month - 1], day[8..10].trim_start_matches('0'))
 }
 
 // People who joined through an allowed email domain sign in again every 30 days. From 3 days before

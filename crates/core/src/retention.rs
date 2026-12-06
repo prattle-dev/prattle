@@ -8,7 +8,7 @@
 use crate::access::Actor;
 use crate::core::{DAY, Workspace};
 use crate::db::{Conn, params, tx};
-use crate::export::plural;
+use crate::tools::plural;
 use crate::guard::{R, fail};
 use crate::js;
 

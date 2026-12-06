@@ -131,6 +131,7 @@ const PUBLIC: Plan = {
     'js::tests::lone_surrogates',
     'js::tests::dates_and_numbers',
     'oauth::tests::redirect_uris',
+    'request_log::tests::refused_lines_once_a_minute_per_network',
     'search::tests::stems',
     'search::tests::code_span_windows',
     'search::tests::file_parts',

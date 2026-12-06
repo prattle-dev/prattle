@@ -425,8 +425,7 @@ fn serve(mut ws: Workspace, host: &str, port: u16, public_url: Option<String>, b
                 let sweep = n.is_multiple_of(7 * 24 * 6);
                 let w = w.clone();
                 let done = tokio::task::spawn_blocking(move || {
-                    let out = w.db.write(|c| w.cleanup(c).and_then(|_| w.prune_access(c)));
-                    w.purge_files();
+                    let out = w.clean();
                     if sweep && let Err(e) = w.sweep_objects() {
                         eprintln!("sweeping stored files failed: {}", e.msg);
                     }

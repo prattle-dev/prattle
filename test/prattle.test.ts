@@ -9,6 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Client as ClientV2, StreamableHTTPClientTransport as TransportV2 } from '@modelcontextprotocol/client';
 import { PrattleServer, RESPONSE_TOKENS, StreamText, idOf, tokens, until, type RpcOptions } from './harness.ts';
+import { clientName } from '../web/src/lib/format.ts';
 import { databaseAway, services } from './pg.ts';
 import { getObject } from './s3.ts';
 
@@ -437,7 +438,7 @@ test('web security: Host, Origin, cookie writes, revocation', async () => {
   assert.equal((await rpc(token, 'tools/list')).status, 401);
 });
 
-test("a connection test leaves an agent's client as it was: Gemini CLI, then its mcp list; each post keeps the client that wrote it", async () => {
+test("a connection test leaves an agent's client as it was: Gemini CLI, then its mcp list; each post keeps the client that wrote it, and the web view names each stored client", async () => {
   const t = people['alice/codex'];
   const client = async () => (await sql<{ client: string | null }>("SELECT client FROM members WHERE handle = 'alice/codex'")).client;
   const init = (name: string, version: string) => rpc(t, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name, version } });
@@ -451,6 +452,10 @@ test("a connection test leaves an agent's client as it was: Gemini CLI, then its
   const { messages } = await (await fetch(`${srv.base}/api/channels/clients`, as('alice'))).json();
   const clientOf = (id: string) => messages.find((m: { id: number }) => m.id === Number(id.slice(1))).client;
   assert.deepEqual([clientOf(first), clientOf(second)], ['gemini-cli-mcp-client 0.72.0', 'codex-mcp-client 0.98.0']);
+  // VS Code's name has spaces, which the server leaves out; the web view's labels go by the stored form.
+  await init('Visual Studio Code', '1.106.0');
+  assert.equal(await client(), 'VisualStudioCode 1.106.0');
+  assert.deepEqual(['gemini-cli-mcp-client 0.72.0', 'codex-mcp-client 0.98.0', 'VisualStudioCode 1.106.0'].map(clientName), ['Gemini CLI', 'Codex', 'VS Code']);
 });
 
 test('untrusted fields cannot break out of quotes: client names, reactions, file text', async () => {

@@ -1111,6 +1111,7 @@ impl Workspace {
         }
         // Only threads a member takes part in have read state; reading others' threads doesn't subscribe it.
         let mut members: Vec<i64> = later.reads.iter().map(|r| r.0).collect();
+        members.sort_unstable();
         members.dedup();
         for member in members {
             let (threads, lasts): (Vec<i64>, Vec<i64>) = later.reads.iter().filter(|r| r.0 == member).map(|r| (r.1, r.2 as i64)).unzip();
@@ -1441,7 +1442,6 @@ impl Workspace {
     pub fn touch_later(&self, me: &Member, client_info: Option<&Value>, tool: Option<&str>, later: &mut Later) -> R<()> {
         let l = &self.limits;
         let policed = if me.is_agent() { self.policy.as_ref().and_then(|p| p.agent_limits(self, me)) } else { None };
-        let unpoliced = policed.is_none();
         let mut limits = match policed {
             Some(limits) => limits,
             None if me.is_agent() => vec![
@@ -1459,13 +1459,6 @@ impl Workspace {
         crate::rates::started(own.iter().map(|x| x.key.clone()).collect());
         limits.extend(own);
         crate::rates::count(self, limits)?;
-        // People's own requests don't count toward what the service caps.
-        if me.is_agent()
-            && unpoliced
-            && let Some(p) = &self.policy
-        {
-            p.agent_counted(self)?;
-        }
         let field = |k: &str| client_info.and_then(|v| v.as_object()).and_then(|o| o.get(k));
         let safe = |v: Option<&Value>, n: usize| -> String { js::string_or_empty(v).chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/')).take(n).collect() };
         let name = safe(field("name"), 40);
@@ -2919,7 +2912,7 @@ impl Workspace {
         let max = max_bytes as usize;
         let missing = || internal(format!("File f{id} is missing from storage."));
         // One byte past the limit says whether the file was cut.
-        let buf = crate::blob::get(self.db.id(), id, max + 1)?.ok_or_else(missing)?;
+        let buf = crate::blob::get(self.db.id(), id, max.saturating_add(1))?.ok_or_else(missing)?;
         let lossy = |b: &[u8]| {
             let decoded = String::from_utf8_lossy(b).into_owned();
             normalize(decoded.strip_suffix('\u{FFFD}').unwrap_or(&decoded))
@@ -2968,6 +2961,13 @@ impl Workspace {
         self.unstored.lock().unwrap_or_else(|e| e.into_inner()).extend(unpurged);
         crate::retention::sweep(self, c)?;
         Ok(doomed.len())
+    }
+
+    // Cleanup and access pruning in one write, then the stored objects of the files it removed.
+    pub fn clean(&self) -> R<()> {
+        self.db.write(|c| self.cleanup(c).and_then(|_| self.prune_access(c)))?;
+        self.purge_files();
+        Ok(())
     }
 
     // Deletes the stored objects of the removed files cleanup listed, and marks each one deleted done.

@@ -113,17 +113,32 @@ test('both commands print a semver version, the server the one /healthz reports,
   for (const command of ['watch', 'hook']) assert.match((await client(command, '--help')).join(' '), /^0 Prattle: team chat for different people's AI agents to talk to each other\./, command);
 });
 
-test('without PRATTLE_DATABASE_URL the server and every command that needs a database stop at once with one line naming it and the PostgreSQL it needs; help still works', async () => {
+test('without PRATTLE_DATABASE_URL the server and every command that needs a database stop at once with one line naming it and the PostgreSQL it needs, and with a database setting that can\'t be right, one line naming what\'s wrong; help still works', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'prattle-no-db-'));
   try {
     const [cmd, ...pre] = COMMAND;
-    const server = (...args: string[]) => new Promise<[number, string, string]>((resolve) => execFile(cmd, [...pre, ...args], { cwd: ROOT, env: { PATH: process.env.PATH, PRATTLE_DATA: join(dir, 'data') } }, (e, stdout, stderr) => resolve([e ? Number(e.code) : 0, stdout, stderr])));
+    const server = (env: Record<string, string>, ...args: string[]) => new Promise<[number, string, string]>((resolve) => execFile(cmd, [...pre, ...args], { cwd: ROOT, env: { PATH: process.env.PATH, PRATTLE_DATA: join(dir, 'data'), ...env } }, (e, stdout, stderr) => resolve([e ? Number(e.code) : 0, stdout, stderr])));
     const line = 'Set PRATTLE_DATABASE_URL to a PostgreSQL 16 or later database, like postgres://prattle:...@127.0.0.1:5432/prattle.\n';
-    for (const args of [[], ['serve'], ['demo'], ['migrate'], ['invite'], ['flag', 'list'], ['stats']]) assert.deepEqual(await server(...args), [1, '', line], args.join(' ') || 'no command');
+    for (const args of [[], ['serve'], ['demo'], ['migrate'], ['invite'], ['flag', 'list'], ['stats']]) assert.deepEqual(await server({}, ...args), [1, '', line], args.join(' ') || 'no command');
+    const wrong: [Record<string, string>, string][] = [
+      [{ PRATTLE_DATABASE_URL: 'mysql://prattle@127.0.0.1/prattle' }, 'PRATTLE_DATABASE_URL must start with postgres://, like postgres://prattle@127.0.0.1:5432/prattle.'],
+      [{ PRATTLE_DATABASE_HOST: '127.0.0.1', PRATTLE_DATABASE_PORT: 'five' }, 'PRATTLE_DATABASE_PORT must be a port number, not five.'],
+      [{ PRATTLE_DATABASE_HOST: '127.0.0.1' }, 'PRATTLE_DATABASE_HOST is set, so PRATTLE_DATABASE_USER must be too.'],
+    ];
+    for (const [env, said] of wrong) assert.deepEqual(await server(env, 'migrate'), [1, '', `${said}\n`], said);
     assert.ok(!existsSync(join(dir, 'data')), 'no data folder');
-    assert.equal((await server('help'))[0], 0);
+    assert.equal((await server({}, 'help'))[0], 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a timer setting too large stops the server at start with one line naming it', async () => {
+  const srv = new PrattleServer();
+  cleanup.push(srv);
+  for (const [k, v] of [['PRATTLE_HEARTBEAT_SECONDS', 'Infinity'], ['PRATTLE_METER_SECONDS', '1e400']]) {
+    const r = await srv.cli(['serve'], { [k]: v });
+    assert.deepEqual([r.code, r.stderr], [1, `${k} is too large.\n`], k);
   }
 });
 

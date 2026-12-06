@@ -7,6 +7,7 @@ use crate::core::Workspace;
 use crate::db::{Conn, params};
 use crate::guard::{R, fail, internal, normalize};
 use crate::js;
+use crate::tools::plural;
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
 use serde_json::{Value, json};
@@ -121,9 +122,6 @@ impl Job {
     }
 }
 
-pub fn plural(n: i64, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
 
 // Where an export's files go: a new folder for `prattle-server export`, or a ZIP for the self-serve
 // export. Each file is written to its end before the next begins.

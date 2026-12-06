@@ -29,6 +29,12 @@ fn this_month() -> String {
     js::day_of(js::now_ms())[..7].to_string()
 }
 
+// The first day of next month (UTC), like "Dec 1", when this month's count starts over.
+pub fn next_first() -> String {
+    let month: usize = this_month()[5..7].parse().unwrap_or(1);
+    format!("{} 1", js::MONTHS[month % 12])
+}
+
 // Call after each email the sender accepted.
 pub fn count(c: &Conn) -> R<()> {
     c.exec("INSERT INTO email_sends (month, sent) VALUES ($1, 1) ON CONFLICT (month) DO UPDATE SET sent = email_sends.sent + 1", params![this_month()])?;
@@ -47,9 +53,7 @@ pub fn admit(c: &Conn, member: bool, link: bool, who: &str, methods: &[&str]) ->
     if member || !in_reserve(c)? {
         return Ok(());
     }
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let month: usize = this_month()[5..7].parse().unwrap_or(1);
-    let next = format!("{} 1", MONTHS[month % 12]);
+    let next = next_first();
     let saving = format!("{who} is saving this month's remaining sign-in emails for existing members");
     if link {
         return fail(format!("{saving}, so it can't confirm a new address until {next}."), 429);

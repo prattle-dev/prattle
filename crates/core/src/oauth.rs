@@ -21,7 +21,8 @@ const MAX_URIS: usize = 8;
 const MAX_URI: usize = 512;
 const MAX_CLIENT_ID: usize = 8192;
 const MAX_STATE: usize = 1024;
-pub const REFRESH_PREFIX: &str = "swr";
+// swr and swc_ (client ids) are the old name's initials; tokens and registrations already issued carry them.
+const REFRESH_PREFIX: &str = "swr";
 // A refresh token, and those that replace it, work until this many days after the person approved the
 // connection; then they approve it again. oauth_refresh.created_at keeps that time through each refresh.
 pub const REFRESH_DAYS: i64 = 90;

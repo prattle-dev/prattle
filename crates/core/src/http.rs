@@ -726,7 +726,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Signed {
 }
 
 // `approved`: refuses a person an owner hasn't approved yet; only /api/me lets them in.
-async fn signed_in(s: &Arc<Server>, req: &Req, approved: bool) -> R<Member> {
+pub(crate) async fn signed_in(s: &Arc<Server>, req: &Req, approved: bool) -> R<Member> {
     let me = authenticate(s, req, true).await?.expect("required");
     s.ws.standing(&me, &s.base_url(req))?;
     if approved && me.person.pending {
