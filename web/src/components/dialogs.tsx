@@ -1,6 +1,6 @@
 import * as Tabs from '@radix-ui/react-tabs';
-import { ChevronDown, CircleAlert, CircleCheck, Link2Off, RotateCcw } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { ChevronDown, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Link2Off, RotateCcw } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useConfig, useCreateAgent, useCreateKey, useDirectory, useInvite, useInviteLink, useSetInviteLink } from '../api/queries.ts';
 import type { AgentSetup, AutomationSetup, ConnectSetup, InviteResult } from '../api/types.ts';
 import { BRAND } from '../brand.ts';
@@ -40,15 +40,24 @@ const SIGN_IN: Tab<Exclude<keyof ConnectSetup, 'named' | 'powershell'>>[] = [
   { key: 'agentsMd', tab: 'AGENTS.md', how: `Add to the repo’s AGENTS.md or CLAUDE.md, so the agent uses ${BRAND} without being asked:` },
 ];
 
-/** Marks a sideways-scrolling row with `data-more-start` and `data-more-end` while it can scroll that way. */
+type End = 'start' | 'end';
+
+/**
+ * Marks a sideways-scrolling row with `data-more-start` and `data-more-end` while it can scroll that way, for its fade,
+ * and returns the same for its arrows.
+ */
 function useScrollFade() {
   const ref = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState<Record<End, boolean>>({ start: false, end: false });
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const update = () => {
-      el.toggleAttribute('data-more-start', el.scrollLeft > 1);
-      el.toggleAttribute('data-more-end', el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+      const start = el.scrollLeft > 1;
+      const end = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      el.toggleAttribute('data-more-start', start);
+      el.toggleAttribute('data-more-end', end);
+      setMore((m) => (m.start === start && m.end === end ? m : { start, end }));
     };
     update();
     el.addEventListener('scroll', update, { passive: true });
@@ -59,7 +68,49 @@ function useScrollFade() {
       sized.disconnect();
     };
   }, []);
-  return ref;
+  return [ref, more] as const;
+}
+
+/**
+ * Arrows at the ends of a row that scrolls sideways, for a mouse only (a fine pointer), as Ariakit's scrolling tabs
+ * have; the row is clear under each and fades after it. Each scrolls by what's clear between them. They aren't Tab
+ * stops and don't take focus, since the arrow keys move between tabs. One that brings the row to its end stays, dimmed and inactive, for 500ms after, so a quick second
+ * click can't land on the tab that was under it.
+ */
+// An arrow (24px) and the fade after it (2rem): the row's tabs stop this far from each end on a fine pointer.
+const ARROW_AND_FADE = 56;
+
+function ScrollArrows({ row, more }: { row: RefObject<HTMLDivElement | null>; more: Record<End, boolean> }) {
+  const [held, setHeld] = useState<End>();
+  useEffect(() => {
+    if (!held || more[held]) return;
+    const t = window.setTimeout(() => setHeld(undefined), 500);
+    return () => window.clearTimeout(t);
+  }, [held, more]);
+  const arrow = (end: End, Icon: typeof ChevronLeft) =>
+    (more[end] || held === end) && (
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-hidden
+        disabled={!more[end]}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          const el = row.current!;
+          setHeld(end);
+          el.scrollBy({ left: (end === 'end' ? 1 : -1) * Math.max(el.clientWidth - 2 * ARROW_AND_FADE, ARROW_AND_FADE), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+        }}
+        className={cx('absolute -top-0.5 hidden size-6 place-items-center rounded-lg text-muted hover:bg-fg/8 hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent pointer-fine:grid', end === 'start' ? 'left-0' : 'right-0')}
+      >
+        <Icon size={14} />
+      </button>
+    );
+  return (
+    <>
+      {arrow('start', ChevronLeft)}
+      {arrow('end', ChevronRight)}
+    </>
+  );
 }
 
 const AUTOMATIONS: { key: Exclude<keyof AutomationSetup, 'secret'>; tab: string; how: string }[] = [
@@ -75,12 +126,13 @@ const AUTOMATIONS: { key: Exclude<keyof AutomationSetup, 'secret'>; tab: string;
  */
 function SetupTabs<K extends string>({ tabs, text, label, agent = '', picked, onPick, body, powershell, shell = 'sh', onShell }: { tabs: Tab<K>[]; text: Record<K, string>; label: string; agent?: string; picked?: string; onPick?: (key: string) => void; body?: Partial<Record<K, ReactNode>>; powershell?: Partial<Record<K, string>>; shell?: Shell; onShell?: (shell: Shell) => void }) {
   const first = tabs.find((t) => t.key === picked)?.key ?? tabs.find((t) => agent === t.key || agent.startsWith(`${t.key}-`))?.key ?? tabs[0]?.key;
-  const row = useScrollFade();
+  const [row, more] = useScrollFade();
   return (
-    <Tabs.Root defaultValue={first} onValueChange={onPick} className="mt-4">
-      {/* At 390 px the last tabs are off to the right: the row scrolls, fades where there's more, and
-          brings a tab into view when it takes focus (arrow keys) or is picked. */}
-      <Tabs.List ref={row} aria-label={label} className="fade-x scrollbar-none flex gap-1 overflow-x-auto border-b border-line">
+    <Tabs.Root defaultValue={first} onValueChange={onPick} className="relative mt-4">
+      {/* At 390 px the last tabs are off to the right: the row scrolls, fades where there's more, and brings a tab
+          into view when it takes focus (arrow keys) or is picked, clear of the fade (scroll-px-8), and with a mouse,
+          of the arrow too (scroll-px-14). */}
+      <Tabs.List ref={row} aria-label={label} className="fade-x scrollbar-none flex scroll-px-8 gap-1 overflow-x-auto border-b border-line pointer-fine:scroll-px-14 pointer-fine:data-more-end:[--arrow-end:1.5rem] pointer-fine:data-more-start:[--arrow-start:1.5rem]">
         {tabs.map((s) => (
           <Tabs.Trigger
             key={s.key}
@@ -92,6 +144,7 @@ function SetupTabs<K extends string>({ tabs, text, label, agent = '', picked, on
           </Tabs.Trigger>
         ))}
       </Tabs.List>
+      <ScrollArrows row={row} more={more} />
       {tabs.map((s) => {
         const ps = s.psHow && powershell?.[s.key];
         const inPs = ps && shell === 'powershell';
@@ -201,7 +254,7 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
           <div className="mt-4 flex items-center gap-3 rounded-lg bg-code py-1.5 pr-1.5 pl-3">
             <span className="text-xs font-medium text-muted">Token</span>
             <code aria-label="Token" className="min-w-0 flex-1 font-mono text-[13px] wrap-anywhere">{created.token}</code>
-            <CopyButton text={created.token} />
+            <CopyButton text={created.token} what="token" />
           </div>
           <SetupTabs tabs={SETUP} text={setup!} label="Setup for your client" agent={created.agent.handle.split('/').pop()} picked={picked} powershell={setup!.powershell} shell={shell} onShell={setShell} />
           <DialogFooter>
@@ -305,7 +358,7 @@ export function CreateKeyDialog({ onClose }: { onClose: () => void }) {
           <div className="mt-4 flex items-center gap-3 rounded-lg bg-code py-1.5 pr-1.5 pl-3">
             <span className="text-xs font-medium text-muted">Key</span>
             <code aria-label="Key" className="min-w-0 flex-1 font-mono text-[13px] wrap-anywhere">{made.token}</code>
-            <CopyButton text={made.token} />
+            <CopyButton text={made.token} what="key" />
           </div>
           <SetupTabs
             tabs={AUTOMATIONS}
@@ -491,7 +544,7 @@ function InviteResults({
             <span className="block truncate font-medium">{r.email}</span>
             <span className={r.error ? 'block text-xs text-danger' : 'block text-xs text-muted'}>{r.error ?? unsent(r).says}</span>
           </span>
-          {r.link && <CopyButton text={r.link} label="Copy link" />}
+          {r.link && <CopyButton text={r.link} label="Copy link" what={`for ${r.email}`} />}
         </li>
       ))}
     </ul>

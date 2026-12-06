@@ -6,6 +6,20 @@ import { Button, ErrorText, IconButton, focusFirstField } from './ui.tsx';
 
 // Dialogs open only on demand, so Radix's dialog code loads with the dialogs that use it, not with the first page.
 
+// A phone's keyboard shrinks the visual viewport but not `vh`, so dialogs and the command menu take their height from
+// the visual viewport (--viewport-h), keeping their fields and buttons above the keyboard, as Ariakit's dialogs do.
+const viewport = window.visualViewport;
+if (viewport) {
+  const fit = () => {
+    document.documentElement.style.setProperty('--viewport-h', `${viewport.height}px`);
+    // The field that brought the keyboard up stays in view in the shorter dialog.
+    const field = document.activeElement;
+    if (field?.closest('.dialog')) field.scrollIntoView({ block: 'nearest' });
+  };
+  fit();
+  viewport.addEventListener('resize', fit);
+}
+
 // Two widths, after other products' dialogs: 520 px, or 440 px for a question with no fields (styles.css
 // .dialog-fit), and 640 px for setup steps.
 const WIDTHS = { md: 'dialog-fit w-[min(520px,calc(100vw-24px))]', lg: 'w-[min(640px,calc(100vw-24px))]' } as const;
@@ -57,7 +71,7 @@ export function Dialog({ open, onOpenChange, title, description, children, size 
             e.preventDefault();
             opener.current.focus();
           }}
-          className={cx('dialog group/dialog fixed top-[10vh] left-1/2 z-50 max-h-[80vh] -translate-x-1/2 scroll-pt-16 scroll-pb-20 overflow-y-auto rounded-xl border border-fg/10 bg-raised px-5 pb-5 shadow-2xl outline-none animate-pop sm:px-6 sm:pb-6 dark:border-fg/14', WIDTHS[size], className)}
+          className={cx('dialog group/dialog fixed top-[10vh] left-1/2 z-50 max-h-[min(80vh,calc(var(--viewport-h,100dvh)-10vh-12px))] -translate-x-1/2 scroll-pt-16 scroll-pb-20 overflow-y-auto rounded-xl border border-fg/10 bg-raised px-5 pb-5 shadow-2xl outline-none animate-pop sm:px-6 sm:pb-6 dark:border-fg/14', WIDTHS[size], className)}
         >
           <div className="sticky top-0 z-10 -mx-5 flex items-start gap-3 border-b border-transparent bg-raised px-5 pt-5 pb-2 group-data-scrolled/dialog:border-line sm:-mx-6 sm:px-6 sm:pt-6">
             <RD.Title className="min-w-0 flex-1 text-base/6 font-semibold tracking-[-0.01em]">{title}</RD.Title>

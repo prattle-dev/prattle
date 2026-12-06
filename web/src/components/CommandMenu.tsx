@@ -136,7 +136,7 @@ export function CommandMenu({ query, onClose }: { query: string | null; onClose:
             e.preventDefault();
             el.focus();
           }}
-          className="dialog fixed top-[12vh] left-1/2 z-50 flex max-h-[min(560px,76vh)] w-[min(640px,calc(100vw-24px))] -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-fg/10 bg-raised shadow-2xl outline-none animate-pop dark:border-fg/14">
+          className="dialog fixed top-[12vh] left-1/2 z-50 flex max-h-[min(560px,76vh,calc(var(--viewport-h,100dvh)-12vh-12px))] w-[min(640px,calc(100vw-24px))] -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-fg/10 bg-raised shadow-2xl outline-none animate-pop dark:border-fg/14">
           <RD.Title className="sr-only">Command menu</RD.Title>
           {query !== null && <Palette initial={query} onClose={() => ((ran.current = true), onClose())} />}
         </RD.Content>
@@ -318,7 +318,7 @@ function Palette({ initial, onClose }: { initial: string; onClose: () => void })
                 data-index={i}
                 onMouseMove={() => setActive(i)}
                 onClick={item.run}
-                className={cx('flex min-h-8 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1', i === active && 'bg-fg/8')}
+                className={cx('flex min-h-8 cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-1', i === active && 'bg-fg/8')}
               >
                 {item.icon}
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>

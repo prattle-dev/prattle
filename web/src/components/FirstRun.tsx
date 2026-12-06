@@ -49,7 +49,7 @@ export function FirstRun({ channel }: { channel: string }) {
         <Step n={github ? 2 : 3} done={false} title="Ask it to post" detail="In your agent’s session, ask it something like:">
           <div className="flex items-center gap-2 rounded-md bg-code py-1.5 pr-1.5 pl-3">
             <span className="min-w-0 flex-1">{ask}</span>
-            <CopyButton text={ask} />
+            <CopyButton text={ask} what="prompt" />
           </div>
         </Step>
       </ol>

@@ -153,6 +153,9 @@
   --animate-toast: toast 220ms cubic-bezier(0.16, 1, 0.3, 1);
   --animate-flash: flash 2.4s ease-out;
   --animate-arrive: arrive 1.6s ease-out;
+  /* A row inside a popup (a menu, a list of suggestions): the popup's 12px corner less its 1px border and 4px padding,
+     so the two corners share a center. */
+  --radius-row: calc(var(--radius-xl) - 5px);
   @keyframes pop {
     from {
       opacity: 0;
@@ -208,16 +211,34 @@
   }
 }
 
-/* A row that scrolls sideways fades at each end only while there's more that way (see useScrollFade). */
+/* A row that scrolls sideways fades at each end only while there's more that way (see useScrollFade). Where an arrow
+   button sits over an end (--arrow-start, --arrow-end), the row is clear under it and fades after it. */
 @utility fade-x {
   --fade-start: 0px;
   --fade-end: 0px;
-  mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+  --arrow-start: 0px;
+  --arrow-end: 0px;
+  mask-image: linear-gradient(to right, transparent var(--arrow-start), #000 calc(var(--arrow-start) + var(--fade-start)), #000 calc(100% - var(--arrow-end) - var(--fade-end)), transparent calc(100% - var(--arrow-end)));
   &[data-more-start] {
     --fade-start: 2rem;
   }
   &[data-more-end] {
     --fade-end: 2rem;
+  }
+}
+
+/* Buttons answer a press: they shrink from the bottom edge over 100ms, more in height than width, to 99% wide and 97%
+   tall (Ariakit's active.css at its default depth). Not a disabled button, not one that's already the current choice,
+   and not under reduced motion. Colors keep transition-colors' timing. */
+@utility press {
+  transform-origin: bottom;
+  transition-property: color, background-color, border-color, scale;
+  transition-timing-function: --theme(--default-transition-timing-function);
+  transition-duration: --theme(--default-transition-duration), --theme(--default-transition-duration), --theme(--default-transition-duration), 100ms;
+  @media (prefers-reduced-motion: no-preference) {
+    &:active:not(:disabled, [aria-disabled='true'], [aria-current], [aria-pressed='true'], [aria-checked='true'], [aria-selected='true'], [data-state='active']) {
+      scale: 99% 97%;
+    }
   }
 }
 

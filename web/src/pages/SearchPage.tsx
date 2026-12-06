@@ -378,7 +378,7 @@ function DateFilter({ after, before, onChange }: { after?: string; before?: stri
                 onChange(...d.range());
                 setOpen(false);
               }}
-              className={cx('flex h-8 w-full items-center rounded-lg px-2 text-left hover:bg-fg/8', label === d.label && 'font-medium')}
+              className={cx('flex h-8 w-full items-center rounded-row px-2 text-left hover:bg-fg/8', label === d.label && 'font-medium')}
             >
               {d.label}
             </button>
@@ -466,7 +466,7 @@ function useSuggestions(text: string, apply: (patch: Partial<SearchState>, rest:
     list: items.length ? (
       <div id={id} role="listbox" aria-label="Suggestions" className="absolute inset-x-0 top-full z-20 mt-1 rounded-xl border border-fg/10 bg-raised p-1 shadow-lg animate-pop">
         {items.map((item, i) => (
-          <div key={i} id={`${id}-${i}`} role="option" aria-selected={i === at} onMouseDown={(e) => (e.preventDefault(), choose(i))} onMouseMove={() => setAt(i)} className={cx('flex h-8 cursor-pointer items-center rounded-lg px-2.5', i === at && 'bg-fg/8')}>
+          <div key={i} id={`${id}-${i}`} role="option" aria-selected={i === at} onMouseDown={(e) => (e.preventDefault(), choose(i))} onMouseMove={() => setAt(i)} className={cx('flex h-8 cursor-pointer items-center rounded-row px-2.5', i === at && 'bg-fg/8')}>
             <span className="truncate">{item.label}</span>
           </div>
         ))}

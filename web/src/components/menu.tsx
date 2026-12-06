@@ -2,7 +2,7 @@
 // press of a menu's button: ui.tsx's Menu and its items render these once it's here.
 import * as DM from '@radix-ui/react-dropdown-menu';
 import { Check, ChevronRight, type LucideIcon } from 'lucide-react';
-import { useState, type ReactElement, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { cx } from '../lib/format.ts';
 import { Kbd } from './ui.tsx';
 
@@ -54,7 +54,7 @@ export function Menu({ trigger, children, align = 'end', label, returnFocus, mat
 }
 
 // A locked item takes a second line, so its height and alignment are its own.
-const itemBase = 'flex gap-2 rounded-lg px-2 text-sm outline-none select-none';
+const itemBase = 'flex gap-2 rounded-row px-2 text-sm outline-none select-none';
 const itemClass = `${itemBase} h-8 items-center`;
 const contentClass = 'z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto rounded-xl border border-fg/10 bg-raised p-1 shadow-lg animate-pop';
 
@@ -99,16 +99,86 @@ export const MenuSeparator = () => <DM.Separator className="-mx-1 my-1 h-px bg-l
 /** A small gray heading over a menu's group, such as the signed-in address. */
 export const MenuLabel = ({ children }: { children: ReactNode }) => <DM.Label className="truncate px-2 pt-1.5 pb-1 text-xs text-muted">{children}</DM.Label>;
 
+type Point = [number, number];
+const cross = (o: Point, a: Point, b: Point) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+
+/** The smallest convex shape around `points`, its corners in one turning direction (Andrew's monotone chain). */
+function hull(points: Point[]) {
+  const sorted = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const half = (list: Point[]) => {
+    const out: Point[] = [];
+    for (const p of list) {
+      while (out.length > 1 && cross(out.at(-2)!, out.at(-1)!, p) <= 0) out.pop();
+      out.push(p);
+    }
+    out.pop();
+    return out;
+  };
+  return [...half(sorted), ...half(sorted.reverse())];
+}
+
+const HOVER_EVENTS = ['pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointermove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'mousemove'];
+
+/**
+ * While `popup` is open, a pointer heading for it doesn't switch what it crosses on the way: inside the shape joining
+ * the pointer's last position to the popup's four corners, redrawn on every move, the crossed rows get no hover events.
+ * Turning away leaves the shape at once, and resting 50ms ends the trip and lets the row under the pointer respond, as
+ * Ariakit's hover cards do.
+ */
+function useSafePolygon(popup: RefObject<HTMLElement | null>, open: boolean) {
+  useEffect(() => {
+    if (!open) return;
+    let last: Point | null = null;
+    let rest = 0;
+    const onEvent = (e: Event) => {
+      const m = e as PointerEvent;
+      if (!e.isTrusted || (m.pointerType && m.pointerType !== 'mouse')) return;
+      const el = popup.current;
+      if (!el || el.contains(e.target as Node)) {
+        if (e.type === 'pointermove') {
+          last = null;
+          window.clearTimeout(rest);
+        }
+        return;
+      }
+      const at: Point = [m.clientX, m.clientY];
+      const r = el.getBoundingClientRect();
+      const shape = last && hull([last, [r.left, r.top], [r.right, r.top], [r.right, r.bottom], [r.left, r.bottom]]);
+      const heading = !!shape && shape.every((a, i) => cross(a, shape[(i + 1) % shape.length]!, at) >= 0);
+      if (e.type === 'pointermove') {
+        last = at;
+        window.clearTimeout(rest);
+        if (heading)
+          rest = window.setTimeout(() => {
+            last = null;
+            document.elementFromPoint(at[0], at[1])?.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, composed: true, clientX: at[0], clientY: at[1], pointerType: 'mouse', isPrimary: true }));
+          }, 50);
+      }
+      if (heading) e.stopPropagation();
+    };
+    for (const type of HOVER_EVENTS) window.addEventListener(type, onEvent, true);
+    return () => {
+      window.clearTimeout(rest);
+      for (const type of HOVER_EVENTS) window.removeEventListener(type, onEvent, true);
+    };
+  }, [popup, open]);
+}
+
 /** A row that opens a menu beside it, such as Switch workspace. */
 export function MenuSub({ label, children }: { label: ReactNode; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const content = useRef<HTMLDivElement>(null);
+  useSafePolygon(content, open);
   return (
-    <DM.Sub>
-      <DM.SubTrigger className={cx(itemClass, 'data-highlighted:bg-fg/8 data-[state=open]:bg-fg/8')}>
+    <DM.Sub open={open} onOpenChange={setOpen}>
+      {/* Radix's own grace area, drawn once as the pointer leaves and dropped after 300ms, would leave the row under a
+          resting pointer dead; useSafePolygon replaces it while the submenu is open. */}
+      <DM.SubTrigger onPointerLeave={(e) => open && e.preventDefault()} className={cx(itemClass, 'data-highlighted:bg-fg/8 data-[state=open]:bg-fg/8')}>
         <span className="flex-1">{label}</span>
         <ChevronRight size={16} aria-hidden className="text-muted" />
       </DM.SubTrigger>
       <DM.Portal>
-        <DM.SubContent sideOffset={6} alignOffset={-5} collisionPadding={8} className={cx(contentClass, 'min-w-60')}>
+        <DM.SubContent ref={content} sideOffset={6} alignOffset={-5} collisionPadding={8} className={cx(contentClass, 'min-w-60')}>
           {children}
         </DM.SubContent>
       </DM.Portal>

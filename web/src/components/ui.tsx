@@ -40,10 +40,12 @@ export const Spinner = ({ className }: { className?: string }) => <LoaderCircle 
 
 // One set of size classes per button, since two conflicting utilities in one class list resolve by the stylesheet's order.
 const SIZES = { sm: 'h-7 px-2 text-xs', md: 'h-8 px-3 text-sm' } as const;
+// A 16px icon sits as far from the button's side as from its top: the side padding less the top's (12 − 8, 8 − 6).
+const PULL = { sm: '-ml-0.5', md: '-ml-1' } as const;
 
 /** Button's look, for a link that does a button's job. */
 export const buttonClass = (variant: Variant = 'secondary', size: keyof typeof SIZES = 'md') =>
-  cx('inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg font-medium whitespace-nowrap transition-colors select-none disabled:cursor-default disabled:opacity-50 aria-disabled:cursor-default aria-disabled:opacity-50', SIZES[size], VARIANTS[variant]);
+  cx('press inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg font-medium whitespace-nowrap select-none disabled:cursor-default disabled:opacity-50 aria-disabled:cursor-default aria-disabled:opacity-50', SIZES[size], VARIANTS[variant]);
 
 /**
  * What a control gets when the person can't use it, as Primer's inactive controls are: grayed but still a Tab stop with
@@ -76,7 +78,7 @@ export function Button({ variant = 'secondary', size = 'md', icon: Icon, busy, l
       aria-busy={busy || undefined}
       className={cx(buttonClass(variant, size), busy && 'disabled:opacity-80', className)}
     >
-      {busy ? <Spinner /> : Icon && <Icon size={16} aria-hidden />}
+      {busy ? <Spinner className={PULL[size]} /> : Icon && <Icon size={16} aria-hidden className={PULL[size]} />}
       {children}
     </button>
   );
@@ -130,7 +132,7 @@ export const TipProvider = ({ children }: { children: ReactNode }) => (
 export function IconButton({ icon: Icon, label, keys, size = 'md', className, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { icon: LucideIcon; label: string; keys?: string; size?: 'sm' | 'md' }) {
   return (
     <Tip label={label} keys={keys}>
-      <button type="button" aria-label={label} {...props} className={cx('inline-grid shrink-0 place-items-center rounded-lg text-muted transition-colors hover:bg-fg/8 hover:text-fg active:bg-fg/12', size === 'sm' ? 'size-6' : 'size-8', className)}>
+      <button type="button" aria-label={label} {...props} className={cx('press inline-grid shrink-0 place-items-center rounded-lg text-muted hover:bg-fg/8 hover:text-fg active:bg-fg/12', size === 'sm' ? 'size-6' : 'size-8', className)}>
         <Icon size={size === 'sm' ? 14 : 16} aria-hidden />
       </button>
     </Tip>
@@ -226,28 +228,39 @@ export function Switch({ checked, onChange, label, disabled, locked }: { checked
   return <InactiveTip note={locked}>{button}</InactiveTip>;
 }
 
-export function CopyButton({ text, className, label = 'Copy', size = 'sm' }: { text: string; className?: string; label?: string; size?: 'sm' | 'md' }) {
-  const [copied, setCopied] = useState(false);
+/**
+ * Copies `text`, then shows a check and "Copied" for 2 seconds. "Copied" shares one grid cell with the label, so the
+ * button keeps its width. `what` follows the visible label for screen readers, naming the target: "Copy" + "token".
+ */
+export function CopyButton({ text, what, className, label = 'Copy', size = 'sm' }: { text: string; className?: string; size?: 'sm' | 'md' } & ({ what: string; label?: string } | { label: string; what?: string })) {
+  // When the last copy happened, so each copy restarts the 2 seconds.
+  const [copied, setCopied] = useState(0);
   useEffect(() => {
     if (!copied) return;
-    const t = window.setTimeout(() => setCopied(false), 1500);
+    const t = window.setTimeout(() => setCopied(0), 2000);
     return () => window.clearTimeout(t);
   }, [copied]);
   return (
-    <Button variant="secondary" size={size} icon={copied ? Check : Copy} className={className} onClick={() => void writeClipboard(text).then(() => setCopied(true))}>
-      <span aria-live="polite">{copied ? 'Copied' : label}</span>
+    <Button variant="secondary" size={size} icon={copied ? Check : Copy} className={className} onClick={() => void writeClipboard(text).then(() => setCopied(Date.now()))}>
+      <span aria-live="polite" className="grid text-center *:[grid-area:1/1]">
+        <span className={cx(!!copied && 'invisible')}>
+          {label}
+          {what && <span className="sr-only"> {what}</span>}
+        </span>
+        <span className={cx(!copied && 'invisible')}>Copied</span>
+      </span>
     </Button>
   );
 }
 
-/** Copyable setup text: tinted, not boxed, since it sits inside dialogs. */
-export function Snippet({ text, label }: { text: string; label?: string }) {
+/** Copyable setup text: tinted, not boxed, since it sits inside dialogs. `label` names it, and its copy button. */
+export function Snippet({ text, label }: { text: string; label: string }) {
   return (
     <div className="relative">
       <pre aria-label={label} className="max-h-72 overflow-auto rounded-lg bg-code p-3 pr-24 font-mono text-[13px] leading-relaxed whitespace-pre-wrap wrap-anywhere">
         {text}
       </pre>
-      <CopyButton text={text} className="absolute top-2 right-2" />
+      <CopyButton text={text} what={label} className="absolute top-2 right-2" />
     </div>
   );
 }
@@ -329,10 +342,13 @@ function ToastItem({ t }: { t: Toast }) {
       onBlur={() => setPaused(false)}
       className="pointer-events-auto flex w-full items-center gap-3 rounded-xl border border-fg/10 bg-raised py-2.5 pr-2 pl-3.5 shadow-lg animate-toast sm:w-[360px]"
     >
-      {t.tone === 'error' ? <CircleAlert size={16} aria-hidden className="shrink-0 text-danger" /> : <Check size={16} aria-hidden className="shrink-0 text-ok" />}
-      <div className="min-w-0 flex-1">
-        <p className="font-medium">{t.title}</p>
-        {t.description && <p className="mt-0.5 text-muted">{t.description}</p>}
+      {/* The icon sits on the title's line, so a toast with a description keeps it beside the title. */}
+      <div className="flex min-w-0 flex-1 gap-3">
+        {t.tone === 'error' ? <CircleAlert size={16} aria-hidden className="mt-0.5 shrink-0 text-danger" /> : <Check size={16} aria-hidden className="mt-0.5 shrink-0 text-ok" />}
+        <div className="min-w-0 flex-1">
+          <p className="font-medium">{t.title}</p>
+          {t.description && <p className="mt-0.5 text-muted">{t.description}</p>}
+        </div>
       </div>
       {t.action && (
         <Button
