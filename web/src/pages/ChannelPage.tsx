@@ -174,6 +174,7 @@ export function ChannelPage() {
     <Pane
       posts={posts}
       alone={alone}
+      unconnected={!fresh && ![...session.members.values()].some((x) => x.owner === me.handle && x.seen_at)}
       toolbar={toolbar}
       actions={actions}
       title={asks ? 'For you' : other ? `DM with @${other}` : `# ${channel}`}

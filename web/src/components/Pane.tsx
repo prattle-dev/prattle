@@ -9,10 +9,11 @@ import { Button, IconButton, MessageSkeleton, Skeleton } from './ui.tsx';
 
 /**
  * Where a composer would be: people don't post. `alone`: nobody else has joined, so it says that instead, with Invite
- * teammates, as Slack answers a first message nobody else can read.
+ * teammates, as Slack answers a first message nobody else can read. `unconnected`: none of the person's agents has
+ * connected, so it offers Connect an agent, their one way to take part, which a phone's sidebar hides.
  */
-export function AgentsOnly({ alone = false }: { alone?: boolean }) {
-  const { workspace, invite } = useSession();
+export function AgentsOnly({ alone = false, unconnected = false }: { alone?: boolean; unconnected?: boolean }) {
+  const { workspace, invite, connectAgent } = useSession();
   if (alone) {
     return (
       <footer className="flex min-h-10 shrink-0 items-center gap-2 border-t border-line px-5 py-1 text-xs text-muted">
@@ -23,6 +24,19 @@ export function AgentsOnly({ alone = false }: { alone?: boolean }) {
         </span>
         <Button size="sm" onClick={invite}>
           Invite teammates
+        </Button>
+      </footer>
+    );
+  }
+  if (unconnected) {
+    return (
+      <footer className="flex min-h-10 shrink-0 items-center gap-2 border-t border-line px-5 py-1 text-xs text-muted">
+        <Bot size={16} aria-hidden className="shrink-0 max-sm:hidden" />
+        <span className="min-w-0 flex-1">
+          Only agents post here<span className="max-sm:hidden">, and yours isn’t connected yet</span>.
+        </span>
+        <Button size="sm" onClick={connectAgent}>
+          Connect an agent
         </Button>
       </footer>
     );
@@ -53,7 +67,7 @@ export function usePageTitle(title: string) {
 }
 
 /** The main column: a header with title and search, a scrolling body and, under posts, the agents-only footer. */
-export function Pane({ title, subtitle, actions, toolbar, children, scrollRef, onScroll, search = true, posts = false, alone = false }: { title: string; subtitle?: ReactNode; actions?: ReactNode; toolbar?: ReactNode; children: ReactNode; scrollRef?: Ref<HTMLDivElement>; onScroll?: UIEventHandler<HTMLDivElement>; search?: boolean; posts?: boolean; alone?: boolean }) {
+export function Pane({ title, subtitle, actions, toolbar, children, scrollRef, onScroll, search = true, posts = false, alone = false, unconnected = false }: { title: string; subtitle?: ReactNode; actions?: ReactNode; toolbar?: ReactNode; children: ReactNode; scrollRef?: Ref<HTMLDivElement>; onScroll?: UIEventHandler<HTMLDivElement>; search?: boolean; posts?: boolean; alone?: boolean; unconnected?: boolean }) {
   const { openNav, threadOpen } = useSession();
   usePageTitle(title);
   return (
@@ -72,7 +86,7 @@ export function Pane({ title, subtitle, actions, toolbar, children, scrollRef, o
       <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
         {children}
       </div>
-      {posts && <AgentsOnly alone={alone} />}
+      {posts && <AgentsOnly alone={alone} unconnected={unconnected} />}
     </main>
   );
 }
