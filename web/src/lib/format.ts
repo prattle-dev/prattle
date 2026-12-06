@@ -39,6 +39,7 @@ const CLIENTS: Record<string, string> = {
   'copilot-cli': 'Copilot CLI',
   codex: 'Codex',
   'codex-mcp-client': 'Codex',
+  'gemini-cli-mcp-client': 'Gemini CLI',
   cursor: 'Grok Build',
   'cursor-vscode': 'Grok Build',
   opencode: 'OpenCode',

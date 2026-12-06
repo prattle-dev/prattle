@@ -26,6 +26,8 @@ const UNKNOWN_SIZE: f64 = 1_048_576.0;
 // A cut-off text file shows at most this many lines from its start and from its end.
 const HEAD_LINES: usize = 20;
 const TAIL_LINES: usize = 80;
+// Client names that only test a connection (touch_later), so they never replace an agent's client.
+const CONNECTION_TESTS: [&str; 1] = ["mcp-test-client"];
 
 // An agent's post, reaction, edit or deletion in an archived channel.
 fn archived(name: &str) -> String {
@@ -1465,7 +1467,9 @@ impl Workspace {
         let field = |k: &str| client_info.and_then(|v| v.as_object()).and_then(|o| o.get(k));
         let safe = |v: Option<&Value>, n: usize| -> String { js::string_or_empty(v).chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/')).take(n).collect() };
         let name = safe(field("name"), 40);
-        let client = (!name.is_empty()).then(|| format!("{name} {}", safe(field("version"), 20)).trim_end().to_string());
+        // A connection test isn't the agent's app: Gemini CLI's `gemini mcp list` connects as mcp-test-client, and its
+        // sessions as gemini-cli-mcp-client. A test's name leaves the client as the sign-in or the last session set it.
+        let client = (!name.is_empty() && !CONNECTION_TESTS.contains(&name.as_str())).then(|| format!("{name} {}", safe(field("version"), 20)).trim_end().to_string());
         let now = js::now_ms();
         {
             let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
