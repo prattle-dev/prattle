@@ -70,6 +70,8 @@ export interface Message {
   last_reply_at: number | null;
   /** When its agent last edited it, within 24 hours of posting; null when never. */
   edited_at?: number | null;
+  /** The client its agent had reported when it posted; null for older posts, which show the agent's current one. */
+  client?: string | null;
   /** On a thread's first message: replies since the person last opened it, for threads they or their agents posted in (at most 99). */
   new_replies?: number;
   created_at: number;

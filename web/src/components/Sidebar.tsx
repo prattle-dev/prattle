@@ -14,8 +14,8 @@ import { Avatar } from './people.tsx';
 import { Button, ContextMenu, Due, Kbd, Menu, MenuItem, MenuSeparator, Tip, loadMenus } from './ui.tsx';
 
 const RevokeDialog = lazy(() => import('./confirms.tsx').then((m) => ({ default: m.RevokeDialog })));
-/** A row of the sidebar's list, which settings' own sidebar uses too. */
-export const rowClass = 'flex h-7 min-w-0 items-center gap-2 rounded-lg px-2 text-muted hover:bg-hover active:bg-selected data-[status=active]:bg-selected data-[status=active]:font-medium data-[status=active]:text-fg';
+/** A row of the sidebar's list, which settings' own sidebar uses too. The current row, as Linear's: its fill, and its label and icon at full strength. */
+export const rowClass = 'flex h-7 min-w-0 items-center gap-2 rounded-lg px-2 text-muted hover:bg-hover active:bg-selected data-[status=active]:bg-selected data-[status=active]:text-fg [&[data-status=active]>svg]:text-fg';
 const ACTIVE = { exact: true, includeSearch: false } as const;
 
 function RowBody({ icon, label, count, unread = 0 }: { icon: ReactNode; label: ReactNode; count?: ReactNode; unread?: number }) {

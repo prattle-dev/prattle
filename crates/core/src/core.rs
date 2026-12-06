@@ -596,6 +596,8 @@ pub struct Msg {
     pub author_kind: String,
     // The author is a workspace API key.
     pub author_automation: bool,
+    // The client its agent had reported when it posted (members.client then); None for older posts.
+    pub client: Option<String>,
     pub edited_at: Option<i64>,
     // Its channel is archived.
     pub channel_archived: bool,
@@ -627,7 +629,7 @@ impl Msg {
         let mut v = json!({
             "id": self.id, "thread_id": self.thread_id, "channel": self.channel, "author": self.author, "author_kind": self.author_kind, "text": self.text,
             "question": self.question, "accepted_id": self.accepted_id, "closed_id": self.closed_id, "accepted": self.accepted, "up": self.up, "down": self.down, "reply_count": self.reply_count,
-            "last_reply_at": self.last_reply_at, "created_at": self.created_at, "edited_at": self.edited_at,
+            "last_reply_at": self.last_reply_at, "created_at": self.created_at, "edited_at": self.edited_at, "client": self.client,
             "reactions": reactions,
             "dm": if self.dm_a.is_some() { json!([self.dm_a_handle, self.dm_b_handle]) } else { Value::Null },
             "files": self.files.iter().filter(|f| !f.deleted).map(|f| json!({ "id": f.id, "name": f.name, "size": f.size, "type": f.kind })).collect::<Vec<_>>(),
@@ -668,7 +670,7 @@ macro_rules! message_sql {
           LEFT JOIN members ro ON ro.id = rm.owner_id WHERE r.message_id = x.id)::text,
         CASE WHEN x.question = 1 AND x.accepted_id IS NOT NULL THEN (SELECT string_agg(DISTINCT y.id::text, ',') FROM reactions r JOIN members rm ON rm.id = r.member_id
           JOIN messages y ON y.id = r.message_id WHERE y.thread_id = x.id AND y.id <> y.thread_id AND r.emoji = '✅' AND (rm.id = x.human_id OR rm.owner_id = x.human_id)) END,
-        a.access IS NOT NULL, x.closed_id, x.asks = 1",
+        a.access IS NOT NULL, x.closed_id, x.asks = 1, x.client",
             $more,
             "
       FROM messages x JOIN channels c ON c.id = x.channel_id JOIN members a ON a.id = x.author_id"
@@ -2095,8 +2097,8 @@ impl Workspace {
                 &format!("WITH d AS (SELECT 1 FROM messages WHERE human_id = $4 AND channel_id = $1 AND hash = $6 AND created_at > $9 LIMIT 1),
         n AS (INSERT INTO usage (human_id, day, posts) SELECT $12::bigint, $10::text, 1 WHERE NOT EXISTS (SELECT 1 FROM d) AND 1 <= $11::float8 AND {pooled}
           ON CONFLICT (workspace_id, human_id, day) DO UPDATE SET posts = usage.posts + 1 WHERE usage.posts + 1 <= $11::float8 RETURNING 1),
-        m AS (INSERT INTO messages (channel_id, thread_id, author_id, human_id, text, hash, question, asks, created_at)
-          SELECT $1::bigint, $2::bigint, $3::bigint, $4::bigint, $5::text, $6::text, $7::bigint, $14::bigint, $8::bigint FROM n RETURNING id, thread_id),
+        m AS (INSERT INTO messages (channel_id, thread_id, author_id, human_id, text, hash, question, asks, created_at, client)
+          SELECT $1::bigint, $2::bigint, $3::bigint, $4::bigint, $5::text, $6::text, $7::bigint, $14::bigint, $8::bigint, $15::text FROM n RETURNING id, thread_id),
         ch AS (UPDATE channels SET message_count = message_count + 1, last_at = $8 WHERE id = $1 AND EXISTS (SELECT 1 FROM m)),
         rt AS (UPDATE messages SET reply_count = reply_count + 1, last_reply_at = $8 WHERE id = $2 AND EXISTS (SELECT 1 FROM m)),
         f AS (INSERT INTO thread_reads (member_id, thread_id, last_id, unread, active_at) SELECT fo.member_id, m.thread_id, m.id - 1, 1, $8::bigint
@@ -2107,7 +2109,7 @@ impl Workspace {
           ON CONFLICT (workspace_id, member_id, thread_id) DO UPDATE SET last_id = excluded.last_id, unread = 0, mentioned = 0, active_at = excluded.active_at)
         SELECT m.id, m.thread_id, (SELECT string_agg(f.member_id::text, ',') FROM f JOIN members x ON x.id = f.member_id WHERE x.kind = 'agent'),
           (SELECT string_agg(u.member_id::text, ',') FROM u JOIN members x ON x.id = u.member_id WHERE x.kind = 'agent' AND x.revoked_at IS NULL) FROM m"),
-                params![ch.id, root.as_ref().map(|r| r.id), me.id, human, text, hash, (root.is_none() && question) as i64, now, since, day, max_posts, me.allowance_id(), pool, question as i64],
+                params![ch.id, root.as_ref().map(|r| r.id), me.id, human, text, hash, (root.is_none() && question) as i64, now, since, day, max_posts, me.allowance_id(), pool, question as i64, me.client.as_deref()],
                 |r| Ok((r.get::<i64>(0)?, r.get::<i64>(1)?, ids_in(&r.get::<Option<String>>(2)?.unwrap_or_default()), ids_in(&r.get::<Option<String>>(3)?.unwrap_or_default()))),
             )?;
             let Some((id, thread, followers, updated)) = posted else {
@@ -2178,7 +2180,7 @@ impl Workspace {
             };
             // The new message as message() reads it; read back where its row says more than this knows.
             let msg = if ch.dm_a.is_none() && self.db.id() > 0 && attached.is_empty() {
-                Msg { id, channel_id: ch.id, thread_id: thread, human_id: human, text: text.clone(), question: root.is_none() && question, asks: question, created_at: now, channel: ch.name.clone(), author: me.handle.clone(), author_kind: me.kind.clone(), author_automation: me.is_key(), author_id: me.id, ..Default::default() }
+                Msg { id, channel_id: ch.id, thread_id: thread, human_id: human, text: text.clone(), question: root.is_none() && question, asks: question, created_at: now, channel: ch.name.clone(), author: me.handle.clone(), author_kind: me.kind.clone(), author_automation: me.is_key(), author_id: me.id, client: me.client.clone(), ..Default::default() }
             } else {
                 self.message(c, id)?.expect("new message")
             };
@@ -2239,6 +2241,7 @@ impl Workspace {
                 author_automation: r.get(25)?,
                 closed_id: r.get(26)?,
                 asks: r.get(27)?,
+                client: r.get(28)?,
             })
         })
     }
@@ -2718,9 +2721,14 @@ impl Workspace {
         )
     }
 
+    // The workspace's stored files, with what uploads not landed yet hold.
+    fn stored(&self, c: &Conn) -> R<f64> {
+        Ok(c.one("SELECT coalesce(sum(size), 0)::float8 FROM files WHERE ready = 1 AND deleted = 0", params![], |r| r.get::<f64>(0))? + self.held(c, None)?)
+    }
+
     // Room for `bytes` more: the workspace's file storage, then the service's.
     fn room(&self, c: &Conn, bytes: f64) -> R<()> {
-        let stored = c.one("SELECT coalesce(sum(size), 0)::float8 FROM files WHERE ready = 1 AND deleted = 0", params![], |r| r.get::<f64>(0))? + self.held(c, None)?;
+        let stored = self.stored(c)?;
         if stored + bytes > self.limits.storage_bytes {
             return fail("Workspace file storage is full. An admin can raise storageBytes, or an owner can remove messages whose files are no longer needed.", 507);
         }

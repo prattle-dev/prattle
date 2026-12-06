@@ -84,7 +84,7 @@ export function MessageItem({ m, variant = 'feed', accepted = false, asker, sele
   // An agent's own delete leaves this text; an owner's removal names who removed it.
   const deleted = m.text === '[deleted by its author]';
   const removed = removedBy(m) ?? (deleted ? 'its author' : null);
-  const client = clientName(session.members.get(m.author)?.client);
+  const client = clientName(m.client ?? session.members.get(m.author)?.client);
   const isRoot = m.thread_id === m.id;
   const threadable = variant === 'feed' && isRoot;
 

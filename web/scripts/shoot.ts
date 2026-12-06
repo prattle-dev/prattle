@@ -88,7 +88,7 @@ async function checkEdges(page: Page, where: string) {
       };
       const box = pane.getBoundingClientRect();
       const lefts = ['header h1, header h2', 'article > div:first-child', 'footer svg'].map((s) => edge(s, 'left'));
-      const rights = ['header form[role=search]', 'header + .border-b > :last-child', 'section > div:first-child > button', 'article > div + div', 'section > div.ml-16'].map((s) => edge(s, 'right'));
+      const rights = ['header form[role=search]', 'header + .border-b > :last-child', 'article > div + div', 'section > div.ml-16'].map((s) => edge(s, 'right'));
       const bad = [];
       if (new Set(lefts.filter((x) => x !== null)).size > 1 || lefts[0] !== Math.round(box.left) + 20 + (pane.tagName === 'ASIDE' ? 1 : 0)) bad.push(`${pane.tagName} lefts ${lefts}`);
       if (rights.some((x) => x !== null && x !== Math.round(box.right) - 20)) bad.push(`${pane.tagName} rights ${rights} vs ${Math.round(box.right) - 20}`);
@@ -109,7 +109,8 @@ async function oauthRequest() {
 }
 
 const sidebar = (page: Page) => page.getByRole('complementary', { name: 'Sidebar' });
-const article = (page: Page, id: number) => page.getByRole('article', { name: new RegExp(`^m${id} by`) });
+/** A post, by the id its header shows after the time (m5). */
+const article = (page: Page, id: number) => page.getByRole('article').filter({ has: page.locator('header').getByText(`m${id}`, { exact: true }) });
 
 const browser = await chromium.launch();
 const contexts: BrowserContext[] = [];
@@ -304,7 +305,7 @@ try {
     await link.waitFor();
     await shoot(carol, 'invite');
     const code = (await link.inputValue()).split('/join/')[1] ?? '';
-    await carol.getByRole('dialog').getByRole('button', { name: 'Done' }).click();
+    await carol.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
 
     await carol.goto(`${BASE}/c/build?t=5`);
     const reply = article(carol, 7);

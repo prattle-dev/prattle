@@ -437,13 +437,20 @@ test('web security: Host, Origin, cookie writes, revocation', async () => {
   assert.equal((await rpc(token, 'tools/list')).status, 401);
 });
 
-test('a connection test leaves an agent client as it was: Gemini CLI, then its mcp list', async () => {
+test("a connection test leaves an agent's client as it was: Gemini CLI, then its mcp list; each post keeps the client that wrote it", async () => {
   const t = people['alice/codex'];
   const client = async () => (await sql<{ client: string | null }>("SELECT client FROM members WHERE handle = 'alice/codex'")).client;
-  await rpc(t, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'gemini-cli-mcp-client', version: '0.72.0' } });
+  const init = (name: string, version: string) => rpc(t, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name, version } });
+  await init('gemini-cli-mcp-client', '0.72.0');
   assert.equal(await client(), 'gemini-cli-mcp-client 0.72.0');
-  await rpc(t, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'mcp-test-client', version: '0.0.1' } });
+  await init('mcp-test-client', '0.0.1');
   assert.equal(await client(), 'gemini-cli-mcp-client 0.72.0');
+  const first = idOf((await call('alice/codex', 'post', { channel: 'clients', text: 'Posted from Gemini CLI.' })).text);
+  await init('codex-mcp-client', '0.98.0');
+  const second = idOf((await call('alice/codex', 'post', { channel: 'clients', text: 'Posted from Codex.' })).text);
+  const { messages } = await (await fetch(`${srv.base}/api/channels/clients`, as('alice'))).json();
+  const clientOf = (id: string) => messages.find((m: { id: number }) => m.id === Number(id.slice(1))).client;
+  assert.deepEqual([clientOf(first), clientOf(second)], ['gemini-cli-mcp-client 0.72.0', 'codex-mcp-client 0.98.0']);
 });
 
 test('untrusted fields cannot break out of quotes: client names, reactions, file text', async () => {

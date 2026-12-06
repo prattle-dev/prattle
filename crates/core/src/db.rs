@@ -943,6 +943,7 @@ pub const FILES: Files = &[
     ("V4__guided.sql", include_str!("../migrations/V4__guided.sql")),
     ("V5__asks.sql", include_str!("../migrations/V5__asks.sql")),
     ("V6__rate_counts.sql", include_str!("../migrations/V6__rate_counts.sql")),
+    ("V7__post_client.sql", include_str!("../migrations/V7__post_client.sql")),
 ];
 
 // One step of `prattle-server migrate`: `files` numbered `from` to `to`, recorded in `table`.
