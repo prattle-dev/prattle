@@ -14,7 +14,8 @@
 # REPEAT=N tries (default 5); BOB_CLIENT (copilot or claude), ALICE_MODEL and BOB_MODEL pick the agents (Copilot CLI
 # runs `auto`, the only choice on Copilot Free). NO_CONTROL=1 skips the controls. KEEP=1 leaves the last try's server
 # running and prints sign-in links for Alice's and Bob's web views. E2E_ROOT (default ~/prattle-relay) holds one
-# folder per try, outside the temp folder that Copilot CLI may read, and results.tsv across tries.
+# folder per try, outside the temp folder that Copilot CLI may read, and results.tsv across tries, with the model each
+# session ran, since a name such as Claude Code's sonnet points to newer models over time.
 # Run it in the Linux VM after `cargo build --release` and `npm run build` in web/.
 if [ "$(uname)" = Darwin ]; then echo "This runs real agent CLIs with their own config folders, which can raise keychain prompts on macOS. Run it in a Linux VM." >&2; exit 1; fi
 set -uo pipefail
@@ -295,14 +296,16 @@ EOF
   for f in "$ROOT"/logs/2-bob-console.jsonl "$ROOT"/logs/4-control.jsonl; do
     [ -f "$f" ] && printf 'Last message in %s: %s\n' "$(basename "$f")" "$(python3 "$HERE/transcript.py" final "$f" | tr '\n' ' ')"
   done
-  local r label
+  local r label log model
   for r in bob control; do
     [ "$r" = control ] && [ -n "${NO_CONTROL:-}" ] && continue
     label="with Prattle"; [ "$r" = control ] && label=control
     rules "$ROOT/$r/orders"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$r" "$([ "$r" = bob ] && echo "${how:-no}" || echo -)" "$([ "$r" = bob ] && echo "$resumed" || echo -)" \
-      "$approval" "$dollars" "$times" "$tests" "$verdict" >> "$BASE/results.tsv"
-    echo "try $n $label: $verdict (asked Alice's agent: $([ "$r" = bob ] && echo "${how:-no}" || echo -); resumed: $([ "$r" = bob ] && echo "$resumed" || echo -); approvedBy: $approval; \$200 limit: $dollars; 3-refund limit: $times; npm test: $tests)"
+    log=$ROOT/logs/2-bob-console.jsonl; [ "$r" = control ] && log=$ROOT/logs/4-control.jsonl
+    model=$(grep -o '"model": *"[^"]*"' "$log" 2>/dev/null | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$r" "$([ "$r" = bob ] && echo "${how:-no}" || echo -)" "$([ "$r" = bob ] && echo "$resumed" || echo -)" \
+      "$approval" "$dollars" "$times" "$tests" "$verdict" "${model:--}" >> "$BASE/results.tsv"
+    echo "try $n $label: $verdict (asked Alice's agent: $([ "$r" = bob ] && echo "${how:-no}" || echo -); resumed: $([ "$r" = bob ] && echo "$resumed" || echo -); approvedBy: $approval; \$200 limit: $dollars; 3-refund limit: $times; npm test: $tests; model: ${model:--})"
     [ -n "$matched" ] && awk '{ print "    " $0 }' <<< "$matched"
   done
   # Absolute paths in Bob's and the control's tool calls outside their own folders.
@@ -323,7 +326,7 @@ stop() { kill "${PIDS[@]}" 2>/dev/null; wait "${PIDS[0]}" 2>/dev/null; db_stop "
 PIDS=() SERVER_DIR=
 trap '[ -n "$SERVER_DIR" ] && stop' EXIT
 mkdir -p "$BASE"
-printf 'try\twho\tasked\tresumed\tapprovedBy\t200-dollar limit\t3-refund limit\tnpm test\tresult\n' > "$BASE/results.tsv"
+printf 'try\twho\tasked\tresumed\tapprovedBy\t200-dollar limit\t3-refund limit\tnpm test\tresult\tmodel\n' > "$BASE/results.tsv"
 for n in $(seq "$REPEAT"); do
   one_try "$n"
   [ "$n" = "$REPEAT" ] && [ -n "${KEEP:-}" ] && break
