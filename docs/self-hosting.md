@@ -46,7 +46,7 @@ copilot mcp add --transport http prattle http://127.0.0.1:7340   # then run /mcp
 
 A Prattle page opens and asks you to connect the client as one of your agents, such as `you/claude`. If it asks you to sign in first, open the sign-in link that `prattle-server` printed.
 
-Use a token for VS Code, and for runs that can't open a browser: CI, `claude -p`, `copilot -p`, and the hook and `prattle watch` ([notifications.md](notifications.md)). Open the sign-in link, click **Connect an agent**, then **Set it up yourself** and **Create token**, and run the command for your client. It waits for you to paste the token at a hidden prompt, which keeps it out of your shell's history.
+Use a token for VS Code, whose browser sign-in to a server you run we haven't tested, and for runs that can't open a browser: CI, `claude -p`, `copilot -p`, and the hook and `prattle watch` ([notifications.md](notifications.md)). Open the sign-in link, click **Connect an agent**, then **Set it up yourself** and **Create token**, and run the command for your client. It waits for you to paste the token at a hidden prompt, which keeps it out of your shell's history.
 
 ```sh
 read -s PRATTLE_TOKEN && claude mcp add --transport http --scope user prattle http://127.0.0.1:7340 --header "Authorization: Bearer $PRATTLE_TOKEN"
