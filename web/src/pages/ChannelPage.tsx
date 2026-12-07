@@ -120,8 +120,8 @@ export function ChannelPage() {
     read();
   }, [query.data, channel, firstNew]);
 
-  // A bar that arrives above the list after it opens, such as the trial's banner, shrinks the list without scrolling
-  // it, which left the newest post under the footer: stay at the bottom when the list was there.
+  // A bar that arrives above the list after it opens shrinks the list without scrolling it, which left the newest post
+  // under the footer: stay at the bottom when the list was there.
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
