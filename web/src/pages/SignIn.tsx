@@ -49,10 +49,11 @@ export interface Provider {
 /**
  * The ways to sign in, after linear.app's: a full-width button each, the first one filled. With a provider to
  * offer too, the emailed code is a step of its own behind "Continue with email", with a way back to the others
- * ("Other ways to sign up" with `signup`). `footer`, the link to the other page, goes last; on the email step the
- * way back joins it there, as one group. `sent` hides both once a code is on its way.
+ * ("Other ways to sign up" with `signup`). `note`, a line about the page, sits just under the buttons.
+ * `footer`, the link to the other page, goes last; on the email step the way back joins it there, as one group. `sent`
+ * hides them all once a code is on its way.
  */
-export function Methods({ providers, email, sent, signup, footer }: { providers: Provider[]; email?: ReactNode; sent: boolean; signup?: boolean; footer?: ReactNode }) {
+export function Methods({ providers, email, sent, signup, note, footer }: { providers: Provider[]; email?: ReactNode; sent: boolean; signup?: boolean; note?: ReactNode; footer?: ReactNode }) {
   const [byEmail, setByEmail] = useState(false);
   const emailStep = !!email && (byEmail || !providers.length);
   const back = emailStep && providers.length > 0 && !sent && (
@@ -79,6 +80,7 @@ export function Methods({ providers, email, sent, signup, footer }: { providers:
           )}
         </div>
       )}
+      {note && !sent && <p className="mt-3 text-center text-xs text-muted">{note}</p>}
       {footer ? (
         !sent && (
           <div className="mt-8 space-y-2 text-center text-xs text-muted">

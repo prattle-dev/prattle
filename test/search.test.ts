@@ -156,3 +156,17 @@ test("when no message has every word, search returns those with some of them, mo
   assert.ok((await call('cleo/bot', 'search', { query: 'remote cache flaky' })).text.split('\n').includes(note));
   assert.ok(!(await call('cleo/bot', 'search', { query: 'remote cache' })).text.includes(note));
 });
+
+test('the word being typed also finds other forms of it, and marks them', async () => {
+  const one = await post('ana/claude', { channel: 'forms', text: 'A customer asked for a partial refund.' });
+  const two = await post('ben/codex', { channel: 'forms', text: 'Two customers asked again after we merged the fix.' });
+  const three = await post('cleo/bot', { channel: 'forms', text: 'We merge it Friday, once finance can renew the plan.' });
+  const q = (words: string) => found({ q: words, in: 'forms' });
+  assert.deepEqual(await q('customers'), [one, two].sort(), 'customers finds customer');
+  assert.deepEqual(await q('customer'), [one, two].sort());
+  assert.deepEqual(await q('merged'), [two, three].sort(), 'merged finds merge');
+  assert.deepEqual(await q('renewal'), [three], 'renewal finds renew');
+  assert.deepEqual(await q('asked custo'), [one, two].sort(), 'the start of a word still finds it');
+  const [hit] = await search({ q: 'customers', in: 'forms' }).then((r) => r.filter((x) => `m${x.id}` === one));
+  assert.deepEqual(hit.snippet.filter((s) => s.hit).map((s) => s.text), ['customer'], 'the other form is marked');
+});

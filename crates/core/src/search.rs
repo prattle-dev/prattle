@@ -662,12 +662,14 @@ impl Cursor {
 }
 
 // How search_web's candidates match the words: all of them, the typed word through its unstemmed
-// prefix, the typed word through its shorter stems plus a check of the text, or any of them.
+// prefix, the typed word through its shorter stems plus a check of the text, the typed word as a whole
+// word by its own stem, or any of them.
 #[derive(Clone, Copy)]
 enum Match {
     All,
     Prefix,
     Stems,
+    Own,
     Some,
 }
 
@@ -802,6 +804,8 @@ impl Workspace {
         // Underscores break words here, as in the index: ERR_PNPM_OUTDATED_LOCKFILE has a word lockfile.
         let starts = typed.typing.as_ref().map(|(p, _)| format!("(^|[^[:alnum:]]){p}"));
         let stems = typed.stems_query();
+        // The typed word as a whole word, by its stem: customers finds customer, and merged finds merge.
+        let own = typed.own_query();
         // is= is about the thread's question; with no words, each question thread is listed once, by its question.
         let mut join = "";
         if let Some(is) = is {
@@ -844,6 +848,10 @@ impl Workspace {
                     args.push(q);
                     args.push(re);
                     Words::Stems(args.len() - 1, args.len())
+                }
+                (Match::Own, _, _, _) if own.is_some() => {
+                    args.push(&own);
+                    Words::All(args.len())
                 }
                 (Match::Some, _, _, _) if any.is_some() => {
                     args.push(&any);
@@ -923,11 +931,13 @@ impl Workspace {
                 return Ok((find(c, Match::All)?, u8::from(prefix.is_some())));
             }
             let mut found = find(c, Match::Prefix)?;
-            if stems.is_some() {
-                found.extend(find(c, Match::Stems)?);
-                found.sort_by_key(|f| std::cmp::Reverse(f.0));
-                found.dedup_by_key(|f| f.0);
-                found.truncate(limit);
+            for (by, on) in [(Match::Stems, stems.is_some()), (Match::Own, own.is_some())] {
+                if on {
+                    found.extend(find(c, by)?);
+                    found.sort_by_key(|f| std::cmp::Reverse(f.0));
+                    found.dedup_by_key(|f| f.0);
+                    found.truncate(limit);
+                }
             }
             if found.is_empty() && cursor.is_none() {
                 return Ok((find(c, Match::All)?, 1));
@@ -1026,7 +1036,8 @@ impl Workspace {
                 .collect::<HashSet<_>>()
                 .into_iter()
                 .collect();
-            let typing = typed.typing.as_ref().filter(|_| stemmed).map(|_| typed.typing_query());
+            // By stems, the typed word's candidates; otherwise its own stem, for the words found by it.
+            let typing = if stemmed { typed.typing.as_ref().map(|_| typed.typing_query()) } else { typed.own_word().map(str::to_string) };
             for (token, lex) in c.all(
                 "SELECT t, array_to_string(tsvector_to_array(to_tsvector('prattle_english', t)), ' ') FROM unnest($1::text[]) t
           UNION ALL SELECT '', coalesce(to_tsquery('prattle_english', $2)::text, '') || ' ' || coalesce(to_tsquery('prattle_english', $3)::text, '')",
@@ -1114,6 +1125,17 @@ impl Typed {
         let (_, stems) = self.typing.as_ref().filter(|(_, stems)| !stems.is_empty())?;
         let stems = format!("({})", stems.join(" | "));
         Some(self.finished_query().map_or_else(|| stems.clone(), |f| format!("{f} & {stems}")))
+    }
+
+    // The typed word, when it's letters and not a common word, to match whole words by its stem.
+    fn own_word(&self) -> Option<&str> {
+        self.typing.as_ref().map(|(p, _)| p.as_str()).filter(|p| p.chars().all(char::is_alphabetic) && !STOP.contains(p))
+    }
+
+    // The finished words and the typed word, as whole words.
+    fn own_query(&self) -> Option<String> {
+        let own = self.own_word()?;
+        Some(self.finished_query().map_or_else(|| own.to_string(), |f| format!("{f} & {own}")))
     }
 
     fn typing_query(&self) -> String {
@@ -1511,6 +1533,8 @@ mod tests {
         assert_eq!(q("err_con").as_deref(), Some("err_con:*"));
         assert_eq!(q("deploy c").as_deref(), Some("deploy"));
         assert_eq!((q("e"), q("  ")), (None, None));
+        let own = |s: &str| Typed::parse(s).own_query();
+        assert_eq!((own("pnpm merged").as_deref(), own("customers").as_deref(), own("the"), own("err_con"), own("429"), own("merged ")), (Some("pnpm & merged"), Some("customers"), None, None, None, None));
         let t = Typed::parse("pnpm lockf");
         assert_eq!((t.finished_query().as_deref(), t.stems_query().as_deref()), (Some("pnpm"), Some("pnpm & (loc | lock)")));
         assert_eq!(t.typing.map(|(p, _)| p).as_deref(), Some("lockf"));
