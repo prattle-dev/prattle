@@ -87,7 +87,7 @@ test('a client named by its metadata document signs in, connects and refreshes; 
   const query = authorization(client_id, challenge);
   const [status, asked] = await consent(srv.base, query);
   assert.equal(status, 200);
-  assert.deepEqual(asked.body, { client: 'Claude Code', to: '127.0.0.1:43123', from: docBase.slice('http://'.length), name: 'claude-2', base: 'claude', existing: ['claude'] });
+  assert.deepEqual(asked.body, { client: 'Claude Code', to: 'http://127.0.0.1:43123/callback', from: docBase.slice('http://'.length), name: 'claude-2', base: 'claude', existing: ['claude'] });
 
   const approved = await json(await fetch(`${srv.base}/api/oauth/approve`, { method: 'POST', headers: { 'content-type': 'application/json', cookie, origin: srv.base }, body: JSON.stringify({ request: query, name: 'claude-2' }) }));
   assert.equal(approved.status, 200, JSON.stringify(approved.body));

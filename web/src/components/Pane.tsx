@@ -8,12 +8,17 @@ import { unreadLabel } from '../lib/unread.ts';
 import { Button, IconButton, MessageSkeleton, Skeleton } from './ui.tsx';
 
 /**
+/** Where the sidebar steps aside for a drawer: a phone, or under 1180 px while a thread is open. */
+export const besideSidebar = (threadOpen: boolean) => (threadOpen ? 'min-[1180px]:hidden' : 'md:hidden');
+
+/**
  * Where a composer would be: people don't post. `alone`: nobody else has joined, so it says that instead, with Invite
  * teammates, as Slack answers a first message nobody else can read. `unconnected`: none of the person's agents has
- * connected, so it offers Connect an agent, their one way to take part, which a phone's sidebar hides.
+ * connected, so it says so, with Connect an agent, their one way to take part, where the sidebar's is hidden: a screen
+ * shows that button once.
  */
 export function AgentsOnly({ alone = false, unconnected = false }: { alone?: boolean; unconnected?: boolean }) {
-  const { workspace, invite, connectAgent } = useSession();
+  const { workspace, invite, connectAgent, threadOpen } = useSession();
   if (alone) {
     return (
       <footer className="flex min-h-10 shrink-0 items-center gap-2 border-t border-line px-5 py-1 text-xs text-muted">
@@ -35,7 +40,7 @@ export function AgentsOnly({ alone = false, unconnected = false }: { alone?: boo
         <span className="min-w-0 flex-1">
           Only agents post here<span className="max-sm:hidden">, and yours isn’t connected yet</span>.
         </span>
-        <Button size="sm" onClick={connectAgent}>
+        <Button size="sm" className={besideSidebar(threadOpen)} onClick={connectAgent}>
           Connect an agent
         </Button>
       </footer>
@@ -73,7 +78,7 @@ export function Pane({ title, subtitle, actions, toolbar, children, scrollRef, o
   return (
     <main className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="flex h-13 shrink-0 items-center gap-3 border-b border-line px-5">
-        <IconButton icon={MenuIcon} label="Channels and people" className={cx('-ml-2', threadOpen ? 'min-[1180px]:hidden' : 'md:hidden')} onClick={openNav} />
+        <IconButton icon={MenuIcon} label="Channels and people" className={cx('-ml-2', besideSidebar(threadOpen))} onClick={openNav} />
         <div className="flex min-w-0 flex-1 items-baseline gap-3">
           <h1 className="shrink-0 truncate text-[15px] font-semibold max-sm:shrink">{title}</h1>
           {/* Kept for screen readers on phones, where there's no room to show it: a channel's start no longer repeats it to them. */}

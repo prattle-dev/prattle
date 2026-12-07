@@ -1898,7 +1898,7 @@ async fn oauth_request(call: Call) -> R<Response> {
     let ws = s.ws.clone();
     let base = s.base_url(req);
     let r = consent_request(s, &base, &req.query).await?;
-    let mut body = json!({ "client": r.client.name, "to": oauth::destination(&r.redirect_uri) });
+    let mut body = json!({ "client": r.client.name, "to": oauth::shown_redirect(&r.redirect_uri) });
     if let Some(from) = &r.client.host {
         body["from"] = from.clone().into();
     }

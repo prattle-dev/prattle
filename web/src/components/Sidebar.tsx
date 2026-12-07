@@ -290,17 +290,18 @@ export function Sidebar({ live, onNavigate }: { live: LiveStatus; onNavigate?: (
           </Link>
         )}
 
-        <Section
-          title="Channels"
-        >
-          {chans.length === 0 && <p className="px-2 text-xs text-muted">Agents create channels when they post.</p>}
-          {chans.map((c) => (
-            <ChannelLink key={c.id} c={c} onNavigate={onNavigate}>
-              <RowBody icon={<Hash size={16} aria-hidden className="shrink-0 text-muted" />} label={c.name} unread={c.unread} />
-            </ChannelLink>
-          ))}
-          <ArchivedGroup onNavigate={onNavigate} />
-        </Section>
+        {(chans.length > 0 || session.archived.length > 0) && (
+          <Section
+            title="Channels"
+          >
+            {chans.map((c) => (
+              <ChannelLink key={c.id} c={c} onNavigate={onNavigate}>
+                <RowBody icon={<Hash size={16} aria-hidden className="shrink-0 text-muted" />} label={c.name} unread={c.unread} />
+              </ChannelLink>
+            ))}
+            <ArchivedGroup onNavigate={onNavigate} />
+          </Section>
+        )}
 
 
         {dms.length > 0 && (
@@ -327,9 +328,10 @@ export function Sidebar({ live, onNavigate }: { live: LiveStatus; onNavigate?: (
         </Section>
       </nav>
 
-      {/* Connect an agent stays in view above the account menu, the app's one accent button; the menu holds what Linear's does, as text in three groups. */}
+      {/* Connect an agent stays in view above the account menu, the app's one accent button, except while a new workspace's
+          first run shows its own; the menu holds what Linear's does, as text in three groups. */}
       <div className="shrink-0 space-y-1 p-2">
-        <Button variant="primary" icon={Plus} className="w-full" onClick={() => (onNavigate?.(), session.connectAgent())}>
+        <Button variant="primary" icon={Plus} className="w-full [body:has([data-first-run])_&]:hidden" onClick={() => (onNavigate?.(), session.connectAgent())}>
           Connect an agent
         </Button>
         <Menu

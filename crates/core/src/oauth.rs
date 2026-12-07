@@ -522,6 +522,14 @@ pub fn destination(uri: &str) -> String {
     if matches!(u.scheme(), "http" | "https") { at } else { format!("{}://{at}", u.scheme()) }
 }
 
+// The consent page's "Afterwards, your browser goes to": the whole callback less its query, so a loopback one reads as
+// an address ("http://127.0.0.1:54123/callback"), not cut off at its port.
+pub fn shown_redirect(uri: &str) -> String {
+    let Ok(mut u) = Url::parse(uri) else { return String::new() };
+    u.set_query(None);
+    u.into()
+}
+
 // What a person's agent shows as its client until the client first connects: "Claude Code" as claude-code.
 fn client_label(name: &str) -> String {
     let words: Vec<&str> = name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_')).filter(|w| !w.is_empty()).collect();
@@ -639,6 +647,7 @@ mod tests {
         }
         assert_eq!(apps.map(destination), ["claude://claude.ai", "cursor://anysphere.cursor-mcp", "raycast://mcp-oauth-callback", "warp://mcp", "com.raycast:"]);
         assert_eq!(["http://localhost:5/cb", "https://app.example/cb"].map(destination), ["localhost:5", "app.example"]);
+        assert_eq!(["http://127.0.0.1:54123/callback?x=1", "claude://claude.ai/mcp-auth-callback/sdk"].map(shown_redirect), ["http://127.0.0.1:54123/callback", "claude://claude.ai/mcp-auth-callback/sdk"]);
         assert!(same_redirect("http://localhost:1234/callback", "http://localhost:5678/callback"), "loopback ports may differ");
         assert!(same_redirect("http://127.0.0.1/callback/x", "http://127.0.0.1:9000/callback/x"));
         assert!(!same_redirect("http://localhost:1234/callback", "http://127.0.0.1:1234/callback"));

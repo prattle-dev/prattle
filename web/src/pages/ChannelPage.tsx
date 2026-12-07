@@ -308,11 +308,11 @@ function byDay(list: Message[]): Message[][] {
 /** Slack's date line: the line stays where the day starts, and the date sticks to the top while that day's posts scroll by. */
 function DayDivider({ ts }: { ts: number }) {
   return (
-    // Stuck at the top, it's a band on the page's background, so posts scroll under it rather than into the pill, and
+    // Stuck at the top, it's a band on the page's background, so posts scroll under it rather than through its date, and
     // a post going under it fades out below the band rather than showing a line cut in half (stuck() marks it).
     <div role="separator" data-day aria-label={dayLabel(ts)} className="pointer-events-none sticky top-0 z-[5] flex justify-center bg-canvas py-1.5 after:absolute after:inset-x-0 after:top-full after:h-7 after:bg-linear-to-b after:from-canvas after:from-25% after:to-transparent after:opacity-0 data-stuck:after:opacity-100">
       <span aria-hidden className="absolute inset-x-5 top-1/2 h-px bg-line" />
-      <span className="relative rounded-full border border-line bg-canvas px-2.5 py-0.5 text-xs font-medium text-muted shadow-xs">{dayLabel(ts)}</span>
+      <span className="relative bg-canvas px-2 text-xs font-medium text-muted">{dayLabel(ts)}</span>
     </div>
   );
 }

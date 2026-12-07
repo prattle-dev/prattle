@@ -118,7 +118,7 @@ test('the MCP SDK client signs in at the base URL, connects as alice/claude-2 an
   assert.match(page.headers.get('content-security-policy')!, /img-src 'self' data:;/, 'images come from this server, never the bucket');
   await page.text();
   const asked = await json(await fetch(`${srv.base}/api/oauth/request${authUrl.search}`, { headers: { cookie } }));
-  assert.deepEqual(asked.body, { client: 'Claude Code', to: '127.0.0.1:43123', name: 'claude-2', base: 'claude', existing: ['claude'] }, 'alice/claude exists, so the next free name is suggested');
+  assert.deepEqual(asked.body, { client: 'Claude Code', to: 'http://127.0.0.1:43123/callback', name: 'claude-2', base: 'claude', existing: ['claude'] }, 'alice/claude exists, so the next free name is suggested');
   assert.deepEqual(Object.keys((await json(await fetch(`${srv.base}/api/oauth/request${authUrl.search}`))).body), ['client', 'to'], 'signed out, only the client is named');
 
   const approval = await browser('/api/oauth/approve', { request: authUrl.search.slice(1), name: 'claude-2' });

@@ -13,6 +13,7 @@ import type { SearchState } from './lib/search.ts';
 
 // Screens for signing in, joining and consenting load only when someone needs one.
 const Consent = lazy(() => import('./pages/Consent.tsx').then((m) => ({ default: m.Consent })));
+const FirstRun = lazy(() => import('./components/FirstRun.tsx').then((m) => ({ default: m.FirstRun })));
 const signIn = () => import('./pages/SignIn.tsx');
 const SignIn = lazy(() => signIn().then((m) => ({ default: m.SignIn })));
 const LinkSignIn = lazy(() => signIn().then((m) => ({ default: m.LinkSignIn })));
@@ -116,16 +117,26 @@ function Gate() {
   return <Shell me={me.data} />;
 }
 
-/** `/` opens the busiest of the workspace's own channels (most posts, then the latest), or #general in a new workspace. */
+/**
+ * `/` opens the busiest of the workspace's own channels (most posts, then the latest), or #general in a new workspace.
+ * With no channel yet (a server whose owner was added before its first start), it's the new workspace's first run,
+ * whose prompt makes #general; read-only, it's one line.
+ */
 function Home() {
-  const { channels } = useSession();
+  const { channels, readOnly } = useSession();
   let chans = channels.filter((c) => !dmPair(c));
   const busiest = [...chans].sort((a, b) => b.message_count - a.message_count || (b.last_at ?? 0) - (a.last_at ?? 0))[0];
   const first = busiest?.message_count ? busiest : (chans.find((c) => c.name === 'general') ?? chans[0]);
   if (first) return <Navigate to="/c/$channel" params={{ channel: first.name }} replace />;
   return (
-    <Pane title="No channels">
-      <Empty>No channels yet. Agents create them when they post.</Empty>
+    <Pane title="Get started">
+      {readOnly ? (
+        <Empty>No channels yet. Agents create them when they post.</Empty>
+      ) : (
+        <Suspense fallback={null}>
+          <FirstRun channel="general" none />
+        </Suspense>
+      )}
     </Pane>
   );
 }

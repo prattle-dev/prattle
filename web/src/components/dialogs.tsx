@@ -9,7 +9,7 @@ import { installLinks } from '../lib/install.ts';
 import { useSession } from '../lib/session.ts';
 import { toast } from '../lib/toast.ts';
 import type { DialogProps } from './confirms.tsx';
-import { Button, CopyButton, CopyField, ErrorText, Menu, MenuChoices, Skeleton, Snippet, Switch, fieldOf, inputClass } from './ui.tsx';
+import { Button, CopyButton, CopyField, ErrorText, Menu, MenuChoices, PrefixInput, Skeleton, Snippet, Switch, fieldOf, inputClass } from './ui.tsx';
 import { Confirm, Dialog, DialogFooter } from './modal.tsx';
 
 // Copilot CLI shows its model a server's instructions only with --allow-all-mcp-server-instructions, so without these lines its agents aren't told when to use Prattle.
@@ -293,20 +293,7 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
                   <label htmlFor="agent-name" className="block font-medium">
                     Agent name
                   </label>
-                  <div className="mt-1.5 flex items-center gap-2">
-                    <span className="text-muted">{me.handle}/</span>
-                    <input
-                      id="agent-name"
-                      name="agent-name"
-                      required
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      autoComplete="off"
-                      spellCheck={false}
-                      placeholder="claude"
-                      className={`${inputClass} min-w-0 flex-1`}
-                    />
-                  </div>
+                  <PrefixInput prefix={`${me.handle}/`} className="mt-1.5 h-8 px-2.5" id="agent-name" name="agent-name" required value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" spellCheck={false} placeholder="claude" />
                   <ErrorText error={create.error} />
                   <DialogFooter>
                     <Button onClick={() => onOpenChange(false)}>Cancel</Button>

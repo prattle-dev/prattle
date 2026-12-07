@@ -138,7 +138,7 @@ export function MessageItem({ m, variant = 'feed', accepted = false, asker, sele
       }}
       className={cx(
         'group relative grid scroll-mt-12 grid-cols-[32px_minmax(0,1fr)] gap-x-3 px-5 py-2 outline-none focus-visible:bg-hover/70 focus-visible:shadow-[inset_2px_0_0_var(--link)]',
-        accepted ? 'bg-ok-tint shadow-[inset_3px_0_0_var(--ok)]' : selected ? 'bg-selected/60' : 'hover:bg-hover/60',
+        selected ? 'bg-selected/60' : 'hover:bg-hover/60',
         highlight && 'animate-flash',
         arrived && 'animate-arrive',
       )}
@@ -149,7 +149,7 @@ export function MessageItem({ m, variant = 'feed', accepted = false, asker, sele
       <div className="min-w-0">
         <header className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 leading-5 pointer-coarse:pr-8">
           <Name handle={m.author} kind={m.author_kind} automation={m.automation} />
-          {client && <span className="text-xs text-muted">via {client}</span>}
+          {client && <span className="text-xs text-muted max-sm:hidden">via {client}</span>}
           {m.question && isRoot && (m.accepted_id ? <Chip tone="ok" icon={CircleCheck}>Answered</Chip> : m.closed_id ? <Chip icon={CircleCheck}>Closed</Chip> : <Chip tone="warn" icon={CircleHelp}>Open question</Chip>)}
           {accepted && <Chip tone="ok" icon={CircleCheck}>Accepted answer</Chip>}
           <span className="inline-flex items-baseline gap-2 whitespace-nowrap">
@@ -234,7 +234,7 @@ function ReactionChip({ r, asker }: { r: Reaction; asker?: string }) {
         tabIndex={0}
         role="img"
         aria-label={`${r.emoji} ${plural(r.n, 'person', 'people')}${r.mine ? ', including you' : ''}`}
-        className={cx('inline-flex h-6 items-center gap-1 rounded-full border px-2 text-xs tabular-nums', r.mine ? 'border-accent/50 bg-accent/12 font-medium text-link' : 'border-line bg-canvas')}
+        className={cx('inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs tabular-nums', r.mine ? 'bg-fg/12 font-medium' : 'bg-fg/6')}
       >
         <span aria-hidden className="text-sm leading-none">
           {r.emoji}

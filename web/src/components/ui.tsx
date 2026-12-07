@@ -1,6 +1,6 @@
 import * as RT from '@radix-ui/react-tooltip';
 import { Check, CircleAlert, Copy, Ellipsis, LoaderCircle, X, type LucideIcon } from 'lucide-react';
-import { cloneElement, useEffect, useState, type ButtonHTMLAttributes, type HTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode, type SyntheticEvent } from 'react';
+import { cloneElement, useEffect, useState, type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode, type SyntheticEvent } from 'react';
 import type { MenuChoicesProps, MenuItemProps, MenuPickProps, MenuProps } from './menu.tsx';
 import { cx } from '../lib/format.ts';
 import { dismiss, toast, useToasts, writeClipboard, type Toast } from '../lib/toast.ts';
@@ -35,6 +35,17 @@ export const fieldOf = (form: HTMLFormElement, name: string) => String(new FormD
 
 /** Text inputs: one height, border and focus ring everywhere. */
 export const inputClass = 'h-8 rounded-lg border border-line bg-canvas px-2.5 outline-none transition-shadow placeholder:text-faint focus:border-focus focus:ring-3 focus:ring-focus/20 disabled:opacity-60 aria-disabled:opacity-60';
+
+/** A text input with a fixed, dimmer prefix inside its border, so an agent's name reads as one value: alice/claude. Its
+ * box takes `className` (height, padding, margin); the rest goes to the input. */
+export function PrefixInput({ prefix, className, ...props }: InputHTMLAttributes<HTMLInputElement> & { prefix: string }) {
+  return (
+    <div className={cx('flex items-center rounded-lg border border-line bg-canvas transition-shadow focus-within:border-focus focus-within:ring-3 focus-within:ring-focus/20', className)}>
+      <span className="shrink-0 text-muted">{prefix}</span>
+      <input {...props} className="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint" />
+    </div>
+  );
+}
 
 export const Spinner = ({ className }: { className?: string }) => <LoaderCircle size={16} aria-hidden className={cx('animate-spin', className)} />;
 

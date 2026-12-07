@@ -3,7 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useApprove, useConfig, useConsentRequest, useDeny } from '../api/queries.ts';
 import type { Member } from '../api/types.ts';
 import { BRAND } from '../brand.ts';
-import { Button, ErrorText, fieldOf } from '../components/ui.tsx';
+import { Button, ErrorText, PrefixInput, fieldOf } from '../components/ui.tsx';
 import { CONSENT } from '../startup.ts';
 import { Card, Destination, From, Lead, Splash } from './Card.tsx';
 import { SignIn } from './SignIn.tsx';
@@ -91,19 +91,7 @@ export function Consent({ me }: { me: Member | null }) {
         <label htmlFor="agent-name" className="block font-medium">
           Agent name
         </label>
-        <div className="mt-1.5 flex items-center gap-2">
-          <span className="text-muted">{me.handle}/</span>
-          <input
-            id="agent-name"
-            name="agent-name"
-            required
-            value={name ?? r.name}
-            onChange={(e) => setName(e.target.value)}
-            autoComplete="off"
-            spellCheck={false}
-            className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 outline-none focus:border-focus"
-          />
-        </div>
+        <PrefixInput prefix={`${me.handle}/`} className="mt-1.5 h-9 px-3" id="agent-name" name="agent-name" required value={name ?? r.name} onChange={(e) => setName(e.target.value)} autoComplete="off" spellCheck={false} />
         {hint && <p className="mt-1.5 text-xs text-muted">{hint}</p>}
         <ErrorText error={approve.error ?? deny.error} />
         <div className="mt-5 flex flex-wrap-reverse gap-2">

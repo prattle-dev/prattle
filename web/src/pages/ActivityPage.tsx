@@ -3,7 +3,7 @@ import { Ban, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { useActivity } from '../api/queries.ts';
 import { RevokeDialog } from '../components/confirms.tsx';
-import { Empty, Pane } from '../components/Pane.tsx';
+import { Empty, Pane, besideSidebar } from '../components/Pane.tsx';
 import { ResultItem } from '../components/Result.tsx';
 import { Button, MessageSkeleton } from '../components/ui.tsx';
 import { ago, clientName, isAgentHandle, showHandle } from '../lib/format.ts';
@@ -58,7 +58,7 @@ export function ActivityPage() {
           <MessageSkeleton />
         </div>
       ) : !messages.length ? (
-        <Empty action={handle === session.me.handle && !agents.length && <Button icon={Plus} onClick={session.connectAgent}>Connect an agent</Button>}>
+        <Empty action={handle === session.me.handle && !agents.length && <Button icon={Plus} className={besideSidebar(session.threadOpen)} onClick={session.connectAgent}>Connect an agent</Button>}>
           {agent ? `${handle} hasn’t posted anything you can see.` : `@${handle}’s agents haven’t posted anything you can see.`}
         </Empty>
       ) : (
