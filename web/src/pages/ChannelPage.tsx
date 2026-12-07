@@ -120,6 +120,18 @@ export function ChannelPage() {
     read();
   }, [query.data, channel, firstNew]);
 
+  // A bar that arrives above the list after it opens, such as the trial's banner, shrinks the list without scrolling
+  // it, which left the newest post under the footer: stay at the bottom when the list was there.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const sized = new ResizeObserver(() => {
+      if (atBottom.current && !seeking.current && keepFromBottom.current === null) el.scrollTop = el.scrollHeight;
+    });
+    sized.observe(el);
+    return () => sized.disconnect();
+  }, [channel]);
+
   useEffect(() => {
     if (query.isFetchingNextPage) return;
     if (needTarget) void query.fetchNextPage();
