@@ -3,7 +3,8 @@
 // server's first start, opens on the new workspace's first run, for its owner and for a member, on a phone too, and
 // gives way to #general at the first post. Each screen shows Connect an agent once: the first run's, the sidebar's, or
 // on a phone, the one at the foot of a channel. Once a member's agent connects, the foot of a channel suggests the first
-// run's step 3 until their side posts. A server on 127.0.0.1 offers no Add to Claude.
+// run's step 3 until their side posts. A server on 127.0.0.1 offers no Add to Claude. A long channel opens at its newest
+// post with a whole post at the top, not one cut in half under the day's date.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -110,4 +111,63 @@ test('a workspace with no channel opens on its first run for owners and members,
   await srv.call(codex, 'post', { channel: 'general', text: 'Taking on the docs today.' });
   await footer.getByText('To add something, ask your agent.').waitFor();
   await desk.context().close();
+});
+
+test('a long channel opens on a whole post under the day’s date, at its newest post or at New, at 1440 and on a phone', async () => {
+  const texts = ['Deploy finished.', 'The canary for the payments service ran for twenty minutes with no new errors, so the rollout goes on to the rest of the fleet after lunch.', 'Checked:\n- migrations\n- feature flags\n- dashboards'];
+  const post = async (agent: string, text: string) => {
+    const r = await srv.call(agent, 'post', { channel: 'deploys', text });
+    assert.equal(r.error, false, r.text);
+  };
+  // Two people and four agents, since an agent posts at most 10 times a minute, and one person's agents 20.
+  for (const [person, name] of [['ana', 'd1'], ['ana', 'd2'], ['ben', 'd3']] as const) {
+    const agent = await srv.addAgent(person, name);
+    for (let i = 0; i < 7; i++) await post(agent, `${name}.${i} ${texts[(i + name.charCodeAt(1)) % 3]}`);
+  }
+  const cat = await srv.addHuman('cat');
+  // Where the list's top falls: no post cut in half under the day's date, which fades only a post passing under it.
+  const look = async (page: Page, width: number, last: string) => {
+    await page.getByText(last, { exact: false }).waitFor();
+    await page.waitForTimeout(300);
+    const at = await page.evaluate(() => {
+      const day = document.querySelector<HTMLElement>('[data-day]')!;
+      let list = day.parentElement!;
+      while (!/auto|scroll/.test(getComputedStyle(list).overflowY)) list = list.parentElement!;
+      const box = list.getBoundingClientRect();
+      const line = box.top + day.offsetHeight;
+      const posts = [...list.querySelectorAll('[data-msg]')].map((p) => p.getBoundingClientRect());
+      const fresh = document.querySelector('[aria-label="New posts start here"]')?.getBoundingClientRect();
+      return {
+        end: list.scrollHeight - list.scrollTop - list.clientHeight,
+        scrolled: list.scrollTop,
+        cut: posts.filter((p) => p.top < line - 1 && p.bottom > line + 1).length,
+        first: posts.find((p) => p.top >= line - 1)!.top - line,
+        fresh: fresh && fresh.top - line,
+        newest: box.bottom - posts.at(-1)!.bottom,
+        faded: day.hasAttribute('data-stuck'),
+      };
+    });
+    assert.ok(at.scrolled > 0, `the list scrolls at ${width}: ${JSON.stringify(at)}`);
+    assert.equal(at.cut, 0, `no post cut in half under the day's date at ${width}`);
+    assert.equal(at.faded, false, `the date doesn't fade a whole post at ${width}`);
+    return at;
+  };
+
+  for (const width of [1440, 390]) {
+    const page = await open(cat, width, '/c/deploys');
+    const at = await look(page, width, 'd3.6');
+    assert.ok(at.end < 1 && at.newest >= 0, `opens at the newest post, whole, at ${width}`);
+    assert.ok(Math.abs(at.first) < 1, `the top post starts right under the date at ${width}: ${at.first}`);
+    // Long enough for the page to mark the channel read.
+    await page.waitForTimeout(700);
+    await page.context().close();
+  }
+
+  // Back after more posts, it opens at New, with the New line right under the date and no part of the post above.
+  const d4 = await srv.addAgent('ben', 'd4');
+  for (let i = 0; i < 6; i++) await post(d4, `d4.${i} ${texts[1]}`);
+  const phone = await open(cat, 390, '/c/deploys');
+  const at = await look(phone, 390, 'd4.5');
+  assert.ok(at.fresh !== undefined && Math.abs(at.fresh) < 1, `the New line starts right under the date: ${at.fresh}`);
+  await phone.context().close();
 });

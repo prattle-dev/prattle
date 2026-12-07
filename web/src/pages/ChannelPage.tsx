@@ -37,6 +37,7 @@ export function ChannelPage() {
 
   const scroller = useRef<HTMLDivElement>(null);
   const top = useRef<HTMLDivElement>(null);
+  const band = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const shown = useRef<string | null>(null);
   const keepFromBottom = useRef<number | null>(null);
@@ -106,12 +107,18 @@ export function ChannelPage() {
     }
     if (seeking.current && line) {
       keepFromBottom.current = null;
-      el.scrollTop = line.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 44;
+      // The New line goes right under the day's date, so no sliver of the post above it shows. Near the end, it opens
+      // at the newest post instead.
+      if (band.current) band.current.style.height = '';
+      const day = line.closest('section')?.querySelector<HTMLElement>('[data-day]');
+      const y = el.scrollTop + line.getBoundingClientRect().top - el.getBoundingClientRect().top - (day?.offsetHeight ?? 0);
+      if (y > el.scrollHeight - el.clientHeight) settle(el, band.current);
+      else el.scrollTop = y;
       if (!needOlder || older.current >= 3) seeking.current = false;
     } else if (keepFromBottom.current !== null) {
       el.scrollTop = el.scrollHeight - keepFromBottom.current;
       keepFromBottom.current = null;
-    } else if (shown.current !== channel || (atBottom.current && m === undefined)) el.scrollTop = el.scrollHeight;
+    } else if (shown.current !== channel || (atBottom.current && m === undefined)) settle(el, band.current);
     else if (arrived.size && !atBottom.current) setUnseen((n) => n + arrived.size);
     if (shown.current !== channel) setUnseen(0);
     shown.current = channel;
@@ -127,7 +134,7 @@ export function ChannelPage() {
     const el = scroller.current;
     if (!el) return;
     const sized = new ResizeObserver(() => {
-      if (atBottom.current && !seeking.current && keepFromBottom.current === null) el.scrollTop = el.scrollHeight;
+      if (atBottom.current && !seeking.current && keepFromBottom.current === null) settle(el, band.current);
       stuck(el);
     });
     sized.observe(el);
@@ -258,6 +265,7 @@ export function ChannelPage() {
               ))}
             </section>
           ))}
+          <div ref={band} aria-hidden />
           {unseen > 0 && (
             <button type="button" onClick={toBottom} className="sticky bottom-3 mx-auto mt-2 flex items-center gap-1.5 rounded-full bg-accent px-3 py-1.5 text-xs font-medium text-white shadow-lg animate-toast hover:bg-accent-hover">
               <ArrowDown size={14} aria-hidden />
@@ -291,11 +299,40 @@ function ChannelStart({ channel }: { channel: Channel }) {
   );
 }
 
-/** Marks the date line stuck at the top of a scrolled list: the one whose day began above the list's top. */
+/** Marks the date line stuck at the top of a scrolled list while a post passes under it, which it fades out: the one
+ *  whose day began above the list's top. A post that starts right under it isn't faded. */
 function stuck(el: HTMLElement | null) {
   if (!el) return;
+  const box = el.getBoundingClientRect();
+  for (const day of el.querySelectorAll<HTMLElement>('[data-day]')) {
+    let under = false;
+    if (day.parentElement!.getBoundingClientRect().top < box.top - 0.5) {
+      const line = box.top + day.offsetHeight;
+      const post = document.elementFromPoint(box.left + box.width / 2, line + 1)?.closest('[data-msg]');
+      under = !!post && post.closest('section') === day.parentElement && post.getBoundingClientRect().top < line - 1;
+    }
+    day.toggleAttribute('data-stuck', under);
+  }
+}
+
+/** Scrolls a list to its newest post, starting the screen at a whole post: when one would be cut in half under the
+ *  day's date at the top, the list gets that much room below its newest post, up to 40% of its height. */
+function settle(el: HTMLElement, band: HTMLElement | null) {
+  if (band) band.style.height = '';
+  el.scrollTop = el.scrollHeight;
+  if (!band || el.scrollTop < 1) return;
   const top = el.getBoundingClientRect().top;
-  for (const day of el.querySelectorAll<HTMLElement>('[data-day]')) day.toggleAttribute('data-stuck', day.parentElement!.getBoundingClientRect().top < top - 0.5);
+  for (const p of el.querySelectorAll<HTMLElement>('[data-msg]')) {
+    const day = p.closest('section')?.querySelector<HTMLElement>('[data-day]');
+    const gap = p.getBoundingClientRect().top - top - (day?.offsetHeight ?? 0);
+    if (gap < -1) continue;
+    // Whole pixels, since the list scrolls by them: a post a fraction of a pixel above the date would be faded.
+    if (gap >= 1 && gap < el.clientHeight * 0.4) {
+      band.style.height = `${Math.floor(gap)}px`;
+      el.scrollTop = el.scrollHeight;
+    }
+    return;
+  }
 }
 
 /** Posts in runs of one day each, in order. */
