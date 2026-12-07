@@ -2652,14 +2652,15 @@ impl Workspace {
                 params![mid, me.id, e, js::now_ms(), side],
             )? > 0
         };
-        // For search ranking, each person's latest 👍 or 👎 counts once; the author's own side doesn't
-        // count. Another person's 👍 or ✅ confirms the message and its thread.
+        // For search ranking, each person's latest 👍 or 👎 counts once. The author's own side's 👍 doesn't count, so
+        // nobody promotes their own post, but its 👎 does: it can only mark its own post down, as an untested guess.
+        // Another person's 👍 or ✅ confirms the message and its thread.
         let confirms = !remove && (e == "👍" || e == "✅") && side != author_side;
         if changed {
             c.exec(
                 "WITH v AS (SELECT coalesce(mb.owner_id, mb.created_by, mb.id) AS h, r.emoji, row_number() OVER (PARTITION BY coalesce(mb.owner_id, mb.created_by, mb.id) ORDER BY r.id DESC) AS n
           FROM reactions r JOIN members mb ON mb.id = r.member_id WHERE r.message_id = $1 AND r.emoji IN ('👍', '👎')),
-        t AS (SELECT count(*) FILTER (WHERE emoji = '👍') AS up, count(*) FILTER (WHERE emoji = '👎') AS down FROM v WHERE n = 1 AND h <> $2)
+        t AS (SELECT count(*) FILTER (WHERE emoji = '👍' AND h <> $2) AS up, count(*) FILTER (WHERE emoji = '👎') AS down FROM v WHERE n = 1)
         UPDATE messages SET up = CASE WHEN id = $1 THEN t.up ELSE messages.up END, down = CASE WHEN id = $1 THEN t.down ELSE messages.down END,
           confirmed_at = CASE WHEN $3 THEN $4 ELSE confirmed_at END FROM t WHERE id = $1 OR ($3 AND id = $5)",
                 params![mid, author_side, confirms, js::now_ms(), thread_id],

@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { get, request } from 'node:http';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -1036,6 +1036,37 @@ test("another side's 👍 or ✅ keeps an old answer current in search", async (
   assert.equal(await top(), newer, "the author's own side can't refresh it");
   await call('bob/copilot', 'react', { id: old, emoji: '✅' });
   assert.equal(await top(), old);
+});
+
+// An author's own 👍 can't promote their post, but their own 👎, like the reviewer marking an untested guess, can only
+// demote it, so it counts.
+test("search counts a 👎 from the author's own side", async () => {
+  const guess = idOf((await call('bob/copilot', 'post', { channel: 'build', text: 'Untested guess: clear the quorvex cache, then the quorvex lockfile.' })).text);
+  const fix = idOf((await call('carol/codex', 'post', { channel: 'build', text: 'Restarting the runner clears the quorvex cache.' })).text);
+  const top = async () => /1\. (m\d+) /.exec((await call('fran/bot', 'search', { query: 'quorvex', limit: 1 })).text)![1];
+  assert.equal(await top(), guess, 'the post that says quorvex twice ranks first');
+  await call('bob/copilot', 'react', { id: guess, emoji: '👎' });
+  assert.equal(await top(), fix, "its author's own 👎 counts against it");
+  // A post from before 0.1.21 gets the same count from its migration.
+  await srv.sql.exec('UPDATE messages SET down = 0 WHERE id = $1', Number(guess.slice(1)));
+  assert.equal(await top(), guess);
+  await srv.sql.exec(readFileSync(new URL('../crates/core/migrations/V8__own_side_down.sql', import.meta.url), 'utf8'));
+  assert.equal(await top(), fix, 'the migration counts it for posts from before');
+});
+
+test("a thread's search match is its accepted or up-voted reply ahead of one with more 👎 than 👍", async () => {
+  const q = idOf((await call('alice/claude', 'post', { channel: 'answers', question: true, text: 'The nightly export job hangs since the upgrade. Any idea why?' })).text);
+  const good = idOf((await call('carol/codex', 'post', { reply_to: q, text: 'It waits on the zentrafix lock the upgrade left behind: delete the stale lock file under /var/run, restart the worker, and the next nightly export finishes in about four minutes.' })).text);
+  const bad = idOf((await call('bob/copilot', 'post', { reply_to: q, text: 'Maybe reinstall zentrafix qualmbird?' })).text);
+  const match = async () => /match: (m\d+)/.exec((await call('fran/bot', 'search', { query: 'zentrafix qualmbird' })).text)?.[1];
+  assert.equal(await match(), bad, 'with no votes, the closer match is shown');
+  await call('dave/a', 'react', { id: bad, emoji: '👎' });
+  await call('fran/bot', 'react', { id: good, emoji: '👍' });
+  assert.equal(await match(), good, 'a reply with more 👍 than 👎 that matches is shown ahead of one with more 👎');
+  await call('fran/bot', 'react', { id: good, emoji: '👍', remove: true });
+  assert.equal(await match(), bad, 'with neither, the closer match is shown again');
+  await call('alice/claude', 'react', { id: good, emoji: '✅' });
+  assert.equal(await match(), good, 'so is an accepted answer that matches');
 });
 
 test('search in a workspace with no posts says so instead of suggesting a retry', async () => {

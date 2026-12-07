@@ -403,6 +403,9 @@ impl Workspace {
 
         let mut best: Vec<(i64, f64, usize)> = Vec::new();
         let mut best_at: HashMap<i64, usize> = HashMap::new();
+        // Each thread's best match that's an accepted answer or has more 👍 than 👎: the one shown when the thread's
+        // best match has more 👎 than 👍.
+        let mut good: HashMap<i64, (f64, usize)> = HashMap::new();
         let now = js::now_ms() as f64;
         for (d, (m, len, tf, _)) in docs.iter().enumerate() {
             let root = if m.thread_id == m.id { m } else {
@@ -423,6 +426,9 @@ impl Workspace {
                 * if vouched && Some(m.id) == root.accepted_id { 1.3 } else { 1.0 }
                 * 0.5f64.powf(age_days / 365.0)
                 * if m.down > m.up { 0.5 } else { 1.0 };
+            if (Some(m.id) == root.accepted_id || m.up > m.down) && good.get(&root.id).is_none_or(|g| score > g.0) {
+                good.insert(root.id, (score, d));
+            }
             match best_at.get(&root.id) {
                 Some(&i) => {
                     if score > best[i].1 {
@@ -433,6 +439,13 @@ impl Workspace {
                     best_at.insert(root.id, best.len());
                     best.push((root.id, score, d));
                 }
+            }
+        }
+        for b in &mut best {
+            if let Some(&(_, d)) = good.get(&b.0)
+                && docs[b.2].0.down > docs[b.2].0.up
+            {
+                b.2 = d;
             }
         }
         best.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
