@@ -133,7 +133,7 @@ pub fn main() {
     }
     let port_n = js::parse_number(&env("PRATTLE_PORT").or_else(|| env("PORT")).unwrap_or_else(|| "7340".into()));
     let host = env("PRATTLE_HOST").unwrap_or_else(|| "127.0.0.1".into());
-    let public_url = env("PRATTLE_URL").map(|u| u.strip_suffix('/').map(str::to_string).unwrap_or(u));
+    let public_url = env("PRATTLE_URL").filter(|u| !u.is_empty()).map(|u| u.strip_suffix('/').map(str::to_string).unwrap_or(u));
     // Listening beyond this machine, links and the Host check need the public address: without it, a
     // request's own Host would name where emailed sign-in links point.
     if cmd == "serve" && public_url.is_none() && !http::loopback(&host) {
@@ -178,6 +178,24 @@ pub fn main() {
     };
     ws.token_ms = ((setting("PRATTLE_ACCESS_TOKEN_MINUTES", "accessTokenMinutes", 60.0) * 60_000.0) as i64).max(1000);
     ws.audit_days = setting("PRATTLE_AUDIT_DAYS", "auditDays", 90.0);
+    // A command prints links to the address the server last started at, unless PRATTLE_URL names another, so a
+    // sign-in link from rotate opens behind the server's proxy rather than on 127.0.0.1.
+    if workspace.is_none() {
+        if cmd == "serve" {
+            let url = public_url.as_deref();
+            ws.db
+                .write(|c| match url {
+                    Some(u) => c.exec("INSERT INTO meta (key, value) VALUES ('url', $1) ON CONFLICT (workspace_id, key) DO UPDATE SET value = excluded.value", params![u]),
+                    None => c.exec("DELETE FROM meta WHERE key = 'url'", params![]),
+                })
+                .unwrap_or_else(|e| die(e));
+        } else if public_url.is_none() {
+            if let Some(u) = ws.db.read(|c| c.opt("SELECT value FROM meta WHERE key = 'url'", params![], |r| r.get::<String>(0))).unwrap_or_else(|e| die(e)) {
+                app_url = u.clone();
+                base_url = u;
+            }
+        }
+    }
 
     let result = if cmd == "serve" {
         let port = if (0.0..65536.0).contains(&port_n) { port_n as u16 } else { die(format!("Invalid port: {port_text}")) };

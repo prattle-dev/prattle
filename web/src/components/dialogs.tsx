@@ -193,6 +193,11 @@ const INSTALL: [keyof ReturnType<typeof installLinks>, string][] = [
   ['kiro', 'Add to Kiro'],
 ];
 
+function reachable(url: string) {
+  const u = new URL(url);
+  return u.protocol === 'https:' && !u.port && !['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+}
+
 export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
   const { me, members } = useSession();
   // Signing in happens in the client and the browser, so ask every 4 seconds while this is open and
@@ -210,6 +215,10 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
   // Grok Build's settings hold only the server's name and address, which the one-click links need.
   const server = connect && Object.entries<{ url: string }>(JSON.parse(connect.cursor).mcpServers)[0];
   const links = server && installLinks(server[0], server[1].url);
+  // Claude reaches a connector from Anthropic's servers, so only a public https address on port 443 works there: a
+  // server on 127.0.0.1 or plain http gets no Add to Claude.
+  const claude = !!server && reachable(server[1].url);
+  const install = INSTALL.filter(([key]) => key !== 'claude' || claude);
   const create = useCreateAgent();
   const [name, setName] = useState('');
   // The client tab chosen before Create token, so the token's setup opens on it.
@@ -270,11 +279,11 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
             {config?.line ? <Snippet text={config.line} label="The line for your agent" /> : <Skeleton className="h-11 w-full rounded-lg" />}
           </div>
           {links && (
-            <div className="mt-4">
+            <div className={cx('mt-4', !claude && 'pointer-coarse:hidden')}>
               <p className="text-muted">Or add it in one click:</p>
               <div className="mt-2 flex flex-wrap gap-2">
-                {/* Grok Build, VS Code and Kiro are desktop apps, so a phone shows only Claude's link. */}
-                {INSTALL.map(([key, label]) => (
+                {/* Grok Build, VS Code and Kiro are desktop apps, so a phone shows only Claude's link, or none. */}
+                {install.map(([key, label]) => (
                   <a key={key} href={links[key]} className={`inline-flex h-8 items-center rounded-lg bg-btn px-3 text-sm font-medium whitespace-nowrap shadow-[inset_0_0_0_1px_var(--btn-ring)] hover:bg-btn-hover ${key === 'claude' ? '' : 'pointer-coarse:hidden'}`}>
                     {label}
                   </a>

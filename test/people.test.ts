@@ -120,6 +120,20 @@ test("rotate prints a new sign-in link for a person and a new token for an agent
   }
 });
 
+test('a command prints links to the address the server last started at, unless PRATTLE_URL names another', async () => {
+  const srv = new PrattleServer({ name: 'acme' }, { PRATTLE_URL: 'https://prattle.acme.test' });
+  try {
+    await srv.addHuman('dana');
+    await srv.start();
+    const stored = await srv.cli(['rotate', 'dana'], { PRATTLE_URL: '' });
+    assert.match(stored.stdout, /\n {2}https:\/\/prattle\.acme\.test\/#token=prattle_/, stored.stdout);
+    const named = await srv.cli(['rotate', 'dana'], { PRATTLE_URL: 'https://chat.acme.test' });
+    assert.match(named.stdout, /\n {2}https:\/\/chat\.acme\.test\/#token=prattle_/, named.stdout);
+  } finally {
+    await srv.stop();
+  }
+});
+
 test('the audit log filter offers every action the server records, and the web view labels each one', async () => {
   const srv = new PrattleServer({ name: 'acme' });
   try {

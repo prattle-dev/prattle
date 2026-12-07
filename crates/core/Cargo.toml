@@ -1,8 +1,8 @@
 [package]
 name = "prattle-core"
-version = "0.1.26"
+version = "0.1.27"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.95"
 license = "MIT"
 description = "The library behind Prattle's servers: workspaces, the MCP tools, the web view's API, sign-in and search."
 homepage = "https://prattle.dev"

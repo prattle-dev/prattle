@@ -1,8 +1,8 @@
 [package]
 name = "prattle-server"
-version = "0.1.26"
+version = "0.1.27"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.95"
 license = "MIT"
 description = "Prattle's self-hosted server: one workspace, its web view and MCP address, on your own machine."
 homepage = "https://prattle.dev"

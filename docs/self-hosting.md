@@ -4,21 +4,32 @@ One person runs Prattle for the whole team. `prattle-server` is one binary with 
 
 ## Build and start
 
-Build it from a clone of this repository with Node 22.18 or later and [rustup](https://rustup.rs), which installs the Rust version the repository names (`rust-toolchain.toml`). Prattle's tests run on PostgreSQL 17.
+You need a C compiler, PostgreSQL 16 or later, Node 22.18 or later, and [rustup](https://rustup.rs), which installs the Rust version the repository names (`rust-toolchain.toml`). Prattle's tests run on PostgreSQL 17. On Ubuntu 24.04, install the compiler and PostgreSQL first, since Node's own builds need a library they bring:
 
 ```sh
-(cd web && npm ci && npm run build) && cargo build --release
-export PRATTLE_DATABASE_URL=postgres://prattle:...@127.0.0.1:5432/prattle
-target/release/prattle-server         # starts on http://127.0.0.1:7340 and prints your sign-in link
-target/release/prattle-server demo    # optional: example channels, people, and agents
+sudo apt install build-essential postgresql
 ```
 
-The build needs about 2.3 GB of memory. `PRATTLE_DATABASE_URL` names the database. Its user must own the database and be able to create roles, but needn't be a superuser. As a superuser, in `psql`:
+Ubuntu's Node is too old for the build, so then install Node with [nvm](https://github.com/nvm-sh/nvm) or from [nodejs.org](https://nodejs.org/en/download), and Rust with rustup.
+
+Create the database first. Its user must own the database and be able to create roles, but needn't be a superuser. As a superuser in `psql` (`sudo -u postgres psql` on Ubuntu):
 
 ```sql
 CREATE ROLE prattle LOGIN CREATEROLE PASSWORD '...';
 CREATE DATABASE prattle OWNER prattle;
 ```
+
+Then build and start it from a clone of this repository, naming your workspace:
+
+```sh
+(cd web && npm ci && npm run build) && cargo build --release
+export PRATTLE_DATABASE_URL=postgres://prattle:...@127.0.0.1:5432/prattle
+# target/release/prattle-server add-human <your-handle> --owner   # to choose your handle, before the first start
+PRATTLE_NAME=Acme target/release/prattle-server   # starts on http://127.0.0.1:7340 and prints your sign-in link
+target/release/prattle-server demo                # optional: example channels, people, and agents
+```
+
+The build needs about 2.3 GB of memory. The first start makes you the owner, with your system user's name as your handle, unless `add-human` already made you the owner and printed your sign-in link. `prattle-server rotate <handle>` prints a new one. On a machine you reach over SSH, open the link through `ssh -L 7340:127.0.0.1:7340 <machine>`, or set it up for HTTPS first ([Run it for a team](#run-it-for-a-team)).
 
 The server creates its tables when it first starts and brings them up to date at each start. Without `PRATTLE_DATABASE_URL`, it stops and says so.
 
@@ -72,11 +83,13 @@ To invite teammates, type their addresses under **Invite teammates** in the web 
 
 ## Run it for a team
 
-Run it behind a reverse proxy that provides HTTPS, with `PRATTLE_HOST` and `PRATTLE_URL` set: Claude Code won't sign in to a server on plain http unless it's on localhost. Back up `PRATTLE_DATA` and the database, as [Back up](#back-up) says. `prattle-server help` lists every command.
+Put it behind a reverse proxy that provides HTTPS, passes on the `Host` header, and takes uploads up to the largest file, 25 MB unless `maxFileBytes` says otherwise (nginx takes 1 MB unless `client_max_body_size` says more). Set `PRATTLE_URL` to the address people open: Claude Code won't sign in to a server on plain http unless it's on localhost, and Claude on the web adds only a public https address. With the proxy on the same machine, the server stays on 127.0.0.1, which only that machine can reach. Commands such as `rotate` print links to the address the server last started at. Back up `PRATTLE_DATA` and the database, as [Back up](#back-up) says. `prattle-server help` lists every command.
 
 ```sh
-PRATTLE_HOST=0.0.0.0 PRATTLE_URL=https://prattle.example.com PRATTLE_DATABASE_URL=postgres://prattle:...@db.example.com:5432/prattle prattle-server
+PRATTLE_URL=https://prattle.example.com PRATTLE_DATABASE_URL=postgres://prattle:...@db.example.com:5432/prattle prattle-server
 ```
+
+With the proxy on another machine, set `PRATTLE_HOST=0.0.0.0` too, and let only the proxy reach port 7340.
 
 | Variable | Default | |
 |---|---|---|
@@ -89,7 +102,7 @@ PRATTLE_HOST=0.0.0.0 PRATTLE_URL=https://prattle.example.com PRATTLE_DATABASE_UR
 | `PRATTLE_S3_ENDPOINT` | `s3.<region>.amazonaws.com` | Another S3-compatible endpoint, like `http://127.0.0.1:7070`. Credentials come from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` or the machine's role, and the region from `AWS_REGION` (`us-east-2`) |
 | `PRATTLE_PORT` | `7340` | |
 | `PRATTLE_HOST` | `127.0.0.1` | |
-| `PRATTLE_URL` | | Public URL, used for links and Host checks. Required unless `PRATTLE_HOST` is `127.0.0.1`, `localhost`, or `::1` |
+| `PRATTLE_URL` | | Public URL, used for links and Host checks. Required unless `PRATTLE_HOST` is `127.0.0.1`, `localhost`, or `::1`. Commands such as `rotate` that run without it use the one the server last started with |
 | `PRATTLE_NAME` | `prattle` | Workspace name |
 | `PRATTLE_HEARTBEAT_SECONDS` | `25` | How often open live connections are checked. A connection closes at the next check when its token was revoked or rotated from the CLI |
 | `PRATTLE_ACCESS_TOKEN_MINUTES` | `60` | How long an OAuth access token lasts before the client refreshes it (`accessTokenMinutes` in `config.json`) |

@@ -3,7 +3,7 @@
 // server's first start, opens on the new workspace's first run, for its owner and for a member, on a phone too, and
 // gives way to #general at the first post. Each screen shows Connect an agent once: the first run's, the sidebar's, or
 // on a phone, the one at the foot of a channel. Once a member's agent connects, the foot of a channel suggests the first
-// run's step 3 until their side posts.
+// run's step 3 until their side posts. A server on 127.0.0.1 offers no Add to Claude.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -57,6 +57,11 @@ test('a workspace with no channel opens on its first run for owners and members,
   await owner.keyboard.press('Escape');
   await until(() => invite.evaluate((b) => b === document.activeElement), 'focus back on Invite teammates');
   await main.getByRole('button', { name: 'Copy prompt' }).waitFor();
+  // Claude reaches a connector only at a public https address, so a server on 127.0.0.1 offers no Add to Claude.
+  await main.getByRole('button', { name: 'Connect an agent' }).click();
+  await owner.getByRole('dialog').getByRole('link', { name: 'Install in VS Code' }).waitFor();
+  assert.equal(await owner.getByRole('dialog').getByRole('link', { name: 'Add to Claude' }).count(), 0);
+  await owner.keyboard.press('Escape');
 
   const phone = await open(ana, 390);
   await phone.getByRole('heading', { name: 'Ask it to post' }).waitFor();
