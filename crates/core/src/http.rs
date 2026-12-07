@@ -2617,6 +2617,10 @@ async fn channels(Signed { call, me }: Signed) -> R<Response> {
             if let Some(n) = mentions {
                 out["mentions_unread"] = n.into();
             }
+            // Until a person's side first posts, the web suggests what to ask their agent.
+            if !me.is_agent() {
+                out["posted"] = c.one("SELECT EXISTS (SELECT 1 FROM messages WHERE human_id = $1)", params![me.human_id()], |r| r.get::<bool>(0))?.into();
+            }
             if me.is_owner() {
                 out["waiting"] = c.one("SELECT count(*) FROM members WHERE kind = 'human' AND revoked_at IS NULL AND pending_since IS NOT NULL", params![], |r| r.get::<i64>(0))?.into();
             }

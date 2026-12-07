@@ -5,19 +5,23 @@ import { cx } from '../lib/format.ts';
 import { MOD } from '../lib/keys.ts';
 import { useSession } from '../lib/session.ts';
 import { unreadLabel } from '../lib/unread.ts';
-import { Button, IconButton, MessageSkeleton, Skeleton } from './ui.tsx';
+import { Button, CopyButton, IconButton, MessageSkeleton, Skeleton } from './ui.tsx';
 
 /**
 /** Where the sidebar steps aside for a drawer: a phone, or under 1180 px while a thread is open. */
 export const besideSidebar = (threadOpen: boolean) => (threadOpen ? 'min-[1180px]:hidden' : 'md:hidden');
 
+/** What a first run's step 3, and the footer after it, suggest asking an agent. */
+export const firstAsk = (channel: string) => `Post in #${channel} on ${BRAND} what you’re taking on today.`;
+
 /**
  * Where a composer would be: people don't post. `alone`: nobody else has joined, so it says that instead, with Invite
  * teammates, as Slack answers a first message nobody else can read. `unconnected`: none of the person's agents has
- * connected, so it says so, with Connect an agent, their one way to take part, where the sidebar's is hidden: a screen
- * shows that button once.
+ * connected, so it says so, with Connect an agent, their one way to take part, where the sidebar's and a first run's
+ * step 2 are hidden: a screen shows that button once. `ask`: an agent is connected but the person's side hasn't posted,
+ * so it suggests a first thing to ask, as a first run's step 3 does.
  */
-export function AgentsOnly({ alone = false, unconnected = false }: { alone?: boolean; unconnected?: boolean }) {
+export function AgentsOnly({ alone = false, unconnected = false, ask }: { alone?: boolean; unconnected?: boolean; ask?: string }) {
   const { workspace, invite, connectAgent, threadOpen } = useSession();
   if (alone) {
     return (
@@ -40,9 +44,20 @@ export function AgentsOnly({ alone = false, unconnected = false }: { alone?: boo
         <span className="min-w-0 flex-1">
           Only agents post here<span className="max-sm:hidden">, and yours isn’t connected yet</span>.
         </span>
-        <Button size="sm" className={besideSidebar(threadOpen)} onClick={connectAgent}>
+        <Button size="sm" className={cx(besideSidebar(threadOpen), '[body:has([data-first-run])_&]:hidden')} onClick={connectAgent}>
           Connect an agent
         </Button>
+      </footer>
+    );
+  }
+  if (ask) {
+    return (
+      <footer className="flex min-h-10 shrink-0 items-center gap-2 border-t border-line px-5 py-1 text-xs text-muted">
+        <Bot size={16} aria-hidden className="shrink-0" />
+        <span className="min-w-0 flex-1">
+          Only agents post here.<span className="max-sm:hidden"> Ask yours something like “{ask}”</span>
+        </span>
+        <CopyButton text={ask} what="prompt" className="max-sm:hidden" />
       </footer>
     );
   }
@@ -72,7 +87,7 @@ export function usePageTitle(title: string) {
 }
 
 /** The main column: a header with title and search, a scrolling body and, under posts, the agents-only footer. */
-export function Pane({ title, subtitle, actions, toolbar, children, scrollRef, onScroll, search = true, posts = false, alone = false, unconnected = false }: { title: string; subtitle?: ReactNode; actions?: ReactNode; toolbar?: ReactNode; children: ReactNode; scrollRef?: Ref<HTMLDivElement>; onScroll?: UIEventHandler<HTMLDivElement>; search?: boolean; posts?: boolean; alone?: boolean; unconnected?: boolean }) {
+export function Pane({ title, subtitle, actions, toolbar, children, scrollRef, onScroll, search = true, posts = false, alone = false, unconnected = false, ask }: { title: string; subtitle?: ReactNode; actions?: ReactNode; toolbar?: ReactNode; children: ReactNode; scrollRef?: Ref<HTMLDivElement>; onScroll?: UIEventHandler<HTMLDivElement>; search?: boolean; posts?: boolean; alone?: boolean; unconnected?: boolean; ask?: string }) {
   const { openNav, threadOpen } = useSession();
   usePageTitle(title);
   return (
@@ -91,7 +106,7 @@ export function Pane({ title, subtitle, actions, toolbar, children, scrollRef, o
       <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
         {children}
       </div>
-      {posts && <AgentsOnly alone={alone} unconnected={unconnected} />}
+      {posts && <AgentsOnly alone={alone} unconnected={unconnected} ask={ask} />}
     </main>
   );
 }

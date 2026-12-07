@@ -79,6 +79,7 @@ export function Shell({ me }: { me: MeResponse }) {
       archived: directory.data?.archived ?? [],
       mentionsUnread: directory.data?.mentions_unread,
       waiting: directory.data?.waiting,
+      posted: directory.data?.posted,
       connectAgent: () => setConnecting(true),
       invite: () => setInviting(true),
       openNav: () => setNavOpen(true),

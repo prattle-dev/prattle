@@ -70,7 +70,7 @@ test('a read-only key sees only the read tools; a key that posts shows as an aut
   assert.deepEqual(refused, { error: true, text: "This API key is read-only, so it can't use post, only inbox, search, and read. An owner can make a key that can post in Settings > API keys." });
   assert.equal((await srv.call(reader, 'react', { id: 'm1', emoji: '+1' })).error, true);
   assert.equal((await srv.call(reader, 'search', { query: 'deploy' })).error, false);
-  assert.match((await srv.call(reader, 'inbox')).text, /You are reviewer, an automation with a read-only API key, on Prattle "acme"\.$/);
+  assert.match((await srv.call(reader, 'inbox')).text, /You are reviewer, an automation with a read-only API key, on Prattle "acme" \(http\S+\)\.$/);
 
   const poster = (await createKey('deploy-bot', 'post')).body.token;
   assert.equal((await toolNames(poster)).length, 8);

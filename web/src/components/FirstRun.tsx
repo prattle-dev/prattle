@@ -4,6 +4,7 @@ import { useAddDomain, useDirectory, useMe, useRemoveDomain, useSettings } from 
 import { BRAND } from '../brand.ts';
 import { cx } from '../lib/format.ts';
 import { useSession } from '../lib/session.ts';
+import { firstAsk } from './Pane.tsx';
 import { Button, CopyButton, ErrorText } from './ui.tsx';
 
 /**
@@ -23,7 +24,7 @@ export function FirstRun({ channel, none }: { channel: string; none?: boolean })
   // Connected once it has called the server: a token nobody has used yet isn't a connection.
   const mine = [...members.values()].filter((x) => x.owner === me.handle && x.seen_at);
   const agent = mine[0]?.handle;
-  const ask = `Post in #${channel} on ${BRAND} what you’re taking on today.`;
+  const ask = firstAsk(channel);
   const teammates = [...members.values()].some((x) => x.kind === 'human' && x.handle !== me.handle);
   return (
     <div data-first-run className="mx-auto max-w-xl px-5 py-12">

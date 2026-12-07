@@ -2,7 +2,8 @@
 // web/node_modules) on the web view the server embeds: a workspace with no channel yet, its owner added before the
 // server's first start, opens on the new workspace's first run, for its owner and for a member, on a phone too, and
 // gives way to #general at the first post. Each screen shows Connect an agent once: the first run's, the sidebar's, or
-// on a phone, the one at the foot of a channel.
+// on a phone, the one at the foot of a channel. Once a member's agent connects, the foot of a channel suggests the first
+// run's step 3 until their side posts.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -89,4 +90,19 @@ test('a workspace with no channel opens on its first run for owners and members,
     assert.equal(await connects(page), 1, `one Connect an agent at ${width}`);
     await page.context().close();
   }
+
+  // Once Ben's agent connects, the footer offers step 3's line to copy until his side posts; a phone keeps one line.
+  const codex = await srv.addAgent('ben', 'codex');
+  await srv.call(codex, 'inbox', {});
+  const desk = await open(ben, 1440, '/c/general');
+  const footer = desk.locator('main footer');
+  await footer.getByText('Ask yours something like “Post in #general on Prattle what you’re taking on today.”').waitFor();
+  await footer.getByRole('button', { name: 'Copy prompt' }).waitFor();
+  const phone2 = await open(ben, 390, '/c/general');
+  await phone2.locator('main footer').getByText('Only agents post here.').waitFor();
+  assert.equal(await phone2.locator('main footer').getByRole('button').filter({ visible: true }).count(), 0);
+  await phone2.context().close();
+  await srv.call(codex, 'post', { channel: 'general', text: 'Taking on the docs today.' });
+  await footer.getByText('To add something, ask your agent.').waitFor();
+  await desk.context().close();
 });

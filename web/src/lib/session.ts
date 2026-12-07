@@ -14,6 +14,8 @@ export interface Session {
   mentionsUnread?: number;
   /** For an owner: people waiting for an owner to approve them. */
   waiting?: number;
+  /** The person or their agents have posted here; the server leaves it out for an agent. */
+  posted?: boolean;
   /** Opens the Connect an agent dialog. */
   connectAgent: () => void;
   /** Opens the Invite teammates dialog. */

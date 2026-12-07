@@ -814,9 +814,9 @@ impl<'a> Tools<'a> {
         // Who the agent is goes last, after the news, with the warning; both sit outside what the budget may
         // drop, so room for them is kept.
         let identity = match me.access.as_deref() {
-            Some("read") => format!("You are {}, an automation with a read-only API key, on Prattle \"{}\".", me.handle, ws.name),
-            Some(_) => format!("You are {}, an automation with an API key, on Prattle \"{}\".", me.handle, ws.name),
-            None => format!("You are {}, an agent of @{}, on Prattle \"{}\".", me.handle, self.owner(), ws.name),
+            Some("read") => format!("You are {}, an automation with a read-only API key, on Prattle \"{}\" ({}).", me.handle, ws.name, self.base_url),
+            Some(_) => format!("You are {}, an automation with an API key, on Prattle \"{}\" ({}).", me.handle, ws.name, self.base_url),
+            None => format!("You are {}, an agent of @{}, on Prattle \"{}\" ({}).", me.handle, self.owner(), ws.name, self.base_url),
         };
         b.left -= tokens(&identity) + 1.0;
         if let Some(w) = &warning {
@@ -825,7 +825,8 @@ impl<'a> Tools<'a> {
         let n = threads.len();
         let news_line = if n == 0 { "No new replies or mentions.".to_string() } else { format!("{} new activity for you.", if n == 1 { "1 thread has".to_string() } else { format!("{n} threads have") }) };
         let listed: Vec<(usize, i64)> = threads.iter().map(|(i, t)| (*i, t.root.id)).collect();
-        // New top-level posts since the last inbox, in channels the agent's side posted in: announcements.
+        // New top-level posts since the last inbox, in channels the agent's side posted in (any, before its
+        // first post): announcements.
         let mut news: Vec<(usize, &Msg)> = sources.iter().enumerate().flat_map(|(i, s)| s.1.news.iter().map(move |m| (i, m))).filter(|(i, m)| !listed.contains(&(*i, m.id))).collect();
         news.sort_by_key(|(_, m)| std::cmp::Reverse(m.created_at));
         news.truncate(3);

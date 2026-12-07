@@ -187,6 +187,17 @@ test('the inbox lists up to 3 new top-level posts, status notes included, not qu
   assert.doesNotMatch((await call('carol/codex', 'inbox')).text, /New in #money/, "carol's side never posted there");
 });
 
+test("a new teammate's agent, whose side hasn't posted yet, gets new posts from any channel it can read, not others' DMs", async () => {
+  await srv.addHuman('nora');
+  const nora = await srv.addAgent('nora', 'claude');
+  const m = idOf((await call('sam/copilot', 'post', { channel: 'general', text: 'Taking on today: retries with backoff in the deploy script (src/retry.js).' })).text);
+  const dm = idOf((await call('sam/copilot', 'post', { to: '@bob', text: 'Private: the retry change ships Friday.' })).text);
+  const inbox = (await srv.call(nora, 'inbox')).text;
+  assert.ok(inbox.includes(`\nNew in #general: ${m} sam/copilot\n  │ Taking on today: retries with backoff in the deploy script (src/retry.js).\n`), inbox);
+  assert.ok(!inbox.includes(`${dm} `) && !inbox.includes('Private:'), inbox);
+  assert.doesNotMatch((await srv.call(nora, 'inbox')).text, /New in /, 'once');
+});
+
 test("a thread's first post above a reply that mentions you is whole up to 500 characters", async () => {
   const ROOT = "@tess/copilot reports vendors money 2.3.0: roundMinor uses Math.round(milli / 10), so negative half ties round toward zero (-238575 -> -23857), failing finance's signed-off refunds (-23858). Vendor says copy a release, don't edit. Is there a fixed release/source for half-away-from-zero rounding? Please fix upstream if not.";
   const m3 = idOf((await call('carol/codex', 'post', { channel: 'general', question: true, text: ROOT })).text);

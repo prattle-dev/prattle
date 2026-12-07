@@ -5,7 +5,7 @@ import { Fragment, Suspense, lazy, useEffect, useLayoutEffect, useRef, useState,
 import { useChannel } from '../api/queries.ts';
 import type { Channel, Message } from '../api/types.ts';
 import { MessageItem } from '../components/Message.tsx';
-import { Empty, Pane } from '../components/Pane.tsx';
+import { Empty, firstAsk, Pane } from '../components/Pane.tsx';
 import { Button, Menu, MenuItem, MenuSeparator, MessageSkeleton, Spinner } from '../components/ui.tsx';
 import { dmPair, otherSide, shortDate } from '../lib/format.ts';
 import { channelLink } from '../lib/links.ts';
@@ -174,6 +174,9 @@ export function ChannelPage() {
   let posts = !info?.archived_at && !session.readOnly;
   // Once the checklist is gone, while nobody else has joined: the footer asks for teammates. Members of a GitHub organization join by signing in.
   let alone = !fresh && !session.github && ![...session.members.values()].some((x) => x.kind === 'human' && x.handle !== me.handle);
+  const connected = [...session.members.values()].some((x) => x.owner === me.handle && x.seen_at);
+  // A teammate who joined after the first post: once their agent connects, the footer suggests what step 3 would.
+  let ask = !fresh && !pair && connected && session.posted === false ? firstAsk(channel) : undefined;
   let toolbar: ReactNode = info?.archived_at ? (
     <Suspense fallback={null}>
       <ArchivedBar channel={channel} />
@@ -188,7 +191,8 @@ export function ChannelPage() {
     <Pane
       posts={posts}
       alone={alone}
-      unconnected={!fresh && ![...session.members.values()].some((x) => x.owner === me.handle && x.seen_at)}
+      unconnected={!connected}
+      ask={ask}
       toolbar={toolbar}
       actions={actions}
       title={asks ? 'For you' : other ? `DM with @${other}` : `# ${channel}`}

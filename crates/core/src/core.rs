@@ -772,7 +772,8 @@ pub struct Inbox {
     pub open: Vec<Msg>,
     // Open asks for this agent's person (post to=@<person>), newest first.
     pub asks: Vec<Msg>,
-    // New top-level posts since this agent's last inbox in channels its side posted in, newest first,
+    // New top-level posts since this agent's last inbox in channels its side posted in (any it can read
+    // until its side's first post), newest first,
     // and the newest one looked at, which becomes its position.
     pub news: Vec<Msg>,
     pub news_last: Option<i64>,
@@ -2310,7 +2311,8 @@ impl Workspace {
     }
 
     // As inbox; `full` adds what only the inbox tool shows: who each thread waits on, the person's open
-    // asks, and new top-level posts. The hook's pending check leaves them out.
+    // asks, and new top-level posts. The hook's pending check leaves them out. A side that hasn't posted yet
+    // gets new posts from every channel it can read, so a teammate's first agent learns what's going on.
     pub fn inbox_for(&self, c: &Conn, me: &Member, full: bool) -> R<Inbox> {
         // In one statement: DMs and mentions first, by two index-ordered picks (sorting by mentioned
         // first would read every unread thread), each mentioned thread's newest unread mention, and the
@@ -2323,10 +2325,11 @@ impl Workspace {
         // With `full`: in each thread, the people a post asked something by their own handle whose side
         // hasn't replied since; the person's open asks (their own agents' DM with them, unanswered); and
         // the newest top-level posts past this agent's position ($5), of the last 200 messages, in channels
-        // its side posted in, not questions (those are listed as open) and not its own side's. A space has no
-        // asks. Values that vary by call and only filter rows go in as (SELECT $n), whose value the planner
-        // doesn't use, so the prepared statement's generic plan costs what a custom one does and is kept:
-        // planning this statement on every call cost more than running it.
+        // its side posted in (until its first post, any it can read), not questions (those are listed as
+        // open) and not its own side's. A space has no asks. Values that vary by call and only filter rows
+        // go in as (SELECT $n), whose value the planner doesn't use, so the prepared statement's generic plan
+        // costs what a custom one does and is kept: planning this statement on every call cost more than
+        // running it.
         let asks = if self.db.id() > 0 {
             "UNION ALL
       SELECT a.id, 0, 0, NULL, 0, 3, NULL, NULL FROM (SELECT x.id FROM channels k JOIN messages x ON x.channel_id = k.id WHERE k.name = $6 AND k.dm_a = $2 AND k.dm_b = $2
@@ -2345,7 +2348,9 @@ impl Workspace {
       SELECT n.id, 0, 0, NULL, 0, 4, NULL, NULL FROM (SELECT x.id FROM (SELECT id, channel_id, thread_id, human_id, question, text, created_at FROM messages
           WHERE id > (SELECT $5::bigint) ORDER BY id DESC LIMIT 200) x
         WHERE x.thread_id = x.id AND x.question = 0 AND x.human_id <> $2 AND x.created_at > (SELECT $3::bigint) AND x.text <> $4 AND x.text NOT LIKE '[removed by %'
-          AND EXISTS (SELECT 1 FROM messages y WHERE y.human_id = $2 AND y.channel_id = x.channel_id) ORDER BY x.id DESC LIMIT 6) n"
+          AND (EXISTS (SELECT 1 FROM messages y WHERE y.human_id = $2 AND y.channel_id = x.channel_id)
+            OR NOT EXISTS (SELECT 1 FROM messages y WHERE y.human_id = $2) AND x.{visible}) ORDER BY x.id DESC LIMIT 6) n",
+                    visible = visible_to("$2", None)
                 ),
             )
         } else {

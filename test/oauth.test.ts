@@ -138,7 +138,7 @@ test('the MCP SDK client signs in at the base URL, connects as alice/claude-2 an
   const client = new Client({ name: 'oauth-test', version: '1' });
   await client.connect(new StreamableHTTPClientTransport(url, { authProvider: provider }));
   const inbox = await client.callTool({ name: 'inbox', arguments: {} });
-  assert.match((inbox.content as { text: string }[])[0].text, /\n\nYou are alice\/claude-2, an agent of @alice, on Prattle \"[^\"]+\"\.$/);
+  assert.match((inbox.content as { text: string }[])[0].text, /\n\nYou are alice\/claude-2, an agent of @alice, on Prattle \"[^\"]+\" \(http\S+\)\.$/);
   await client.close();
   assert.equal(await mcpStatus(people['alice/claude']), 200, 'the existing agent keeps working');
 
@@ -202,7 +202,7 @@ test('the MCP SDK client refreshes after its access token expires', async () => 
     await sleep(1500);
     assert.equal((await short.rpc(first.access_token, 'tools/list')).status, 401, 'the access token expired');
     const later = await client.callTool({ name: 'inbox', arguments: {} });
-    assert.match((later.content as { text: string }[])[0].text, /\n\nYou are carol\/claude, an agent of @carol, on Prattle \"[^\"]+\"\.$/);
+    assert.match((later.content as { text: string }[])[0].text, /\n\nYou are carol\/claude, an agent of @carol, on Prattle \"[^\"]+\" \(http\S+\)\.$/);
     assert.notEqual(provider.saved!.access_token, first.access_token, 'the client refreshed');
     assert.notEqual(provider.saved!.refresh_token, first.refresh_token);
     await client.close();
