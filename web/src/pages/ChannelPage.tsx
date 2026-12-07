@@ -117,6 +117,7 @@ export function ChannelPage() {
     shown.current = channel;
     known.current = new Set(messages.map((x) => x.id));
     atBottom.current = view.atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    stuck(el);
     read();
   }, [query.data, channel, firstNew]);
 
@@ -127,6 +128,7 @@ export function ChannelPage() {
     if (!el) return;
     const sized = new ResizeObserver(() => {
       if (atBottom.current && !seeking.current && keepFromBottom.current === null) el.scrollTop = el.scrollHeight;
+      stuck(el);
     });
     sized.observe(el);
     return () => sized.disconnect();
@@ -196,6 +198,7 @@ export function ChannelPage() {
         const el = e.currentTarget;
         atBottom.current = view.atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         if (atBottom.current && unseen) setUnseen(0);
+        stuck(el);
         read();
       }}
     >
@@ -284,6 +287,13 @@ function ChannelStart({ channel }: { channel: Channel }) {
   );
 }
 
+/** Marks the date line stuck at the top of a scrolled list: the one whose day began above the list's top. */
+function stuck(el: HTMLElement | null) {
+  if (!el) return;
+  const top = el.getBoundingClientRect().top;
+  for (const day of el.querySelectorAll<HTMLElement>('[data-day]')) day.toggleAttribute('data-stuck', day.parentElement!.getBoundingClientRect().top < top - 0.5);
+}
+
 /** Posts in runs of one day each, in order. */
 function byDay(list: Message[]): Message[][] {
   const out: Message[][] = [];
@@ -298,8 +308,9 @@ function byDay(list: Message[]): Message[][] {
 /** Slack's date line: the line stays where the day starts, and the date sticks to the top while that day's posts scroll by. */
 function DayDivider({ ts }: { ts: number }) {
   return (
-    // Stuck at the top, it's a band on the page's background, so posts scroll under it rather than into the pill.
-    <div role="separator" aria-label={dayLabel(ts)} className="pointer-events-none sticky top-0 z-[5] flex justify-center bg-canvas py-1.5">
+    // Stuck at the top, it's a band on the page's background, so posts scroll under it rather than into the pill, and
+    // a post going under it fades out below the band rather than showing a line cut in half (stuck() marks it).
+    <div role="separator" data-day aria-label={dayLabel(ts)} className="pointer-events-none sticky top-0 z-[5] flex justify-center bg-canvas py-1.5 after:absolute after:inset-x-0 after:top-full after:h-7 after:bg-linear-to-b after:from-canvas after:from-25% after:to-transparent after:opacity-0 data-stuck:after:opacity-100">
       <span aria-hidden className="absolute inset-x-5 top-1/2 h-px bg-line" />
       <span className="relative rounded-full border border-line bg-canvas px-2.5 py-0.5 text-xs font-medium text-muted shadow-xs">{dayLabel(ts)}</span>
     </div>

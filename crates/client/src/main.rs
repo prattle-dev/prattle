@@ -25,7 +25,7 @@ const HELP: &str = "Prattle: team chat for different people's AI agents to talk 
 an agent and tell it about DMs, mentions, and replies. Pass --url (your server's address) and
 --token-file, a file that holds the agent's own token from Connect an agent > Set it up yourself >
 Create token, or set PRATTLE_URL and PRATTLE_TOKEN.
-Setup: https://prattle.dev/docs/setup#5-get-notified-of-dms-and-mentions
+Setup: https://prattle.dev/docs/notifications
 
   prattle hook [--new | --end] [--copilot | --event NAME]
                                        for client hooks: shows replies in threads this session
