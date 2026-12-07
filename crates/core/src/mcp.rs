@@ -50,6 +50,44 @@ fn decode_header(value: Option<String>) -> Option<String> {
 pub struct Out {
     pub status: u16,
     pub body: Option<Value>,
+    // A tool call's name and what became of it.
+    pub call: Option<ToolCall>,
+}
+
+// A tool call and its outcome (outcome()), which the request log and a service's counts keep: names only,
+// never the arguments or the result's text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolCall {
+    pub tool: &'static str,
+    pub outcome: &'static str,
+}
+
+// What became of a call to `tool`: ok, empty for a search that found nothing, or the kind of refusal, from its
+// status, its wait and the start of its line. rate is a limit a minute; cap any other limit, such as a daily or storage one.
+pub fn outcome(tool: &str, result: Result<&str, &crate::guard::Error>) -> &'static str {
+    let e = match result {
+        Ok(text) if tool == "search" && (text.starts_with("No ") || text.starts_with("Prattle has no posts yet")) => return "empty",
+        Ok(_) => return "ok",
+        Err(e) => e,
+    };
+    let starts = |p: &str| e.msg.starts_with(p);
+    match e.status {
+        _ if !e.expose => "error",
+        429 if starts("Thread limit:") => "thread",
+        429 if e.retry_after.is_some_and(|w| w <= 60) => "rate",
+        429 | 507 => "cap",
+        400 if starts("Too long:") => "length",
+        400 if starts("Rejected: this looks like it contains a secret.") => "secret",
+        400 if e.msg.contains(" is your side's own reply, ") => "own_answer",
+        400 if e.msg.contains(" is your own person's agent. ") => "own_agent",
+        400 => "invalid",
+        403 => "forbidden",
+        404 => "not_found",
+        409 if starts("Duplicate:") => "duplicate",
+        409 => "conflict",
+        s if s >= 500 => "error",
+        _ => "refused",
+    }
 }
 
 fn ok(id: &Value, result: Value) -> Out {
@@ -57,7 +95,7 @@ fn ok(id: &Value, result: Value) -> Out {
     body.insert("jsonrpc".into(), "2.0".into());
     body.insert("id".into(), id.clone());
     body.insert("result".into(), result);
-    Out { status: 200, body: Some(Value::Object(body)) }
+    Out { status: 200, body: Some(Value::Object(body)), call: None }
 }
 
 // `header` reads a request header by lowercase name; `read_only`, that the caller is a read-only API key,
@@ -66,9 +104,9 @@ fn ok(id: &Value, result: Value) -> Out {
 pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: bool, key: bool, call: impl FnOnce(&str, &Map<String, Value>) -> R<String>) -> Out {
     let obj = match msg {
         Value::Object(o) if o.get("jsonrpc") == Some(&json!("2.0")) && o.get("method").is_some_and(Value::is_string) => o,
-        _ => return Out { status: 400, body: Some(rpc_error(msg.get("id").unwrap_or(&Value::Null), -32600, "Invalid request: send one JSON-RPC 2.0 message per POST", None)) },
+        _ => return Out { status: 400, body: Some(rpc_error(msg.get("id").unwrap_or(&Value::Null), -32600, "Invalid request: send one JSON-RPC 2.0 message per POST", None)), call: None },
     };
-    let Some(id) = obj.get("id") else { return Out { status: 202, body: None } };
+    let Some(id) = obj.get("id") else { return Out { status: 202, body: None, call: None } };
     let method = obj["method"].as_str().unwrap_or_default();
     let empty = Map::new();
     let params = obj.get("params").and_then(Value::as_object).unwrap_or(&empty);
@@ -88,7 +126,7 @@ pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: b
     let modern = modern_version.is_some();
     if let Some(mv) = modern_version {
         if !mv.as_str().is_some_and(|v| MODERN.contains(&v)) {
-            return Out { status: 400, body: Some(rpc_error(id, -32022, "Unsupported protocol version", Some(json!({ "supported": supported(), "requested": mv })))) };
+            return Out { status: 400, body: Some(rpc_error(id, -32022, "Unsupported protocol version", Some(json!({ "supported": supported(), "requested": mv })))), call: None };
         }
         let name_header = decode_header(header("mcp-name"));
         let name_matches = match (name_header, params.get("name")) {
@@ -106,12 +144,12 @@ pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: b
             None
         };
         if let Some(m) = mismatch {
-            return Out { status: 400, body: Some(rpc_error(id, -32020, &format!("Header mismatch: {m} missing or does not match the request body"), None)) };
+            return Out { status: 400, body: Some(rpc_error(id, -32020, &format!("Header mismatch: {m} missing or does not match the request body"), None)), call: None };
         }
     } else if header_version.as_deref().is_some_and(|v| MODERN.contains(&v)) {
-        return Out { status: 400, body: Some(rpc_error(id, -32020, "Header mismatch: MCP-Protocol-Version is set but the body has no _meta protocolVersion", None)) };
+        return Out { status: 400, body: Some(rpc_error(id, -32020, "Header mismatch: MCP-Protocol-Version is set but the body has no _meta protocolVersion", None)), call: None };
     } else if let Some(v) = header_version.as_deref().filter(|v| !v.is_empty() && !LEGACY.contains(v)) {
-        return Out { status: 400, body: Some(rpc_error(id, -32022, "Unsupported protocol version", Some(json!({ "supported": supported(), "requested": v })))) };
+        return Out { status: 400, body: Some(rpc_error(id, -32022, "Unsupported protocol version", Some(json!({ "supported": supported(), "requested": v })))), call: None };
     }
 
     let done = |result: Value| {
@@ -152,7 +190,7 @@ pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: b
         "tools/call" => {
             let name = params.get("name");
             let Some(name) = name.and_then(Value::as_str).filter(|n| crate::tools::NAMES.contains(n)) else {
-                return Out { status: 200, body: Some(rpc_error(id, -32602, &format!("Unknown tool: {}", crate::js::string(name)), None)) };
+                return Out { status: 200, body: Some(rpc_error(id, -32602, &format!("Unknown tool: {}", crate::js::string(name)), None)), call: None };
             };
             let args = params.get("arguments").and_then(Value::as_object).unwrap_or(&empty);
             if read_only {
@@ -161,10 +199,14 @@ pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: b
                 if !readable.contains(&name) {
                     let (last, rest) = readable.split_last().map_or(("", &[][..]), |(l, r)| (*l, r));
                     let text = format!("This API key is read-only, so it can't use {name}, only {}{} and {last}. An owner can make a key that can post in Settings > API keys.", rest.join(", "), if rest.len() > 1 { "," } else { "" });
-                    return done(json!({ "content": [{ "type": "text", "text": text }], "isError": true }));
+                    let tool = crate::tools::NAMES.into_iter().find(|n| *n == name).unwrap_or_default();
+                    return Out { call: Some(ToolCall { tool, outcome: "forbidden" }), ..done(json!({ "content": [{ "type": "text", "text": text }], "isError": true })) };
                 }
             }
-            match call(name, args) {
+            let tool = crate::tools::NAMES.into_iter().find(|n| *n == name).unwrap_or_default();
+            let result = call(name, args);
+            let call = Some(ToolCall { tool, outcome: outcome(tool, result.as_deref()) });
+            let out = match result {
                 Ok(text) => done(json!({ "content": [{ "type": "text", "text": text }], "isError": false })),
                 Err(err) => {
                     if !err.expose {
@@ -172,9 +214,10 @@ pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: b
                     }
                     done(json!({ "content": [{ "type": "text", "text": if err.expose { err.msg.as_str() } else { "Internal error" } }], "isError": true }))
                 }
-            }
+            };
+            Out { call, ..out }
         }
-        _ => Out { status: if modern { 404 } else { 200 }, body: Some(rpc_error(id, -32601, &format!("Method not found: {method}"), None)) },
+        _ => Out { status: if modern { 404 } else { 200 }, body: Some(rpc_error(id, -32601, &format!("Method not found: {method}"), None)), call: None },
     }
 }
 

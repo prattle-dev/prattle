@@ -384,6 +384,22 @@ impl Budget {
     }
 }
 
+// A page's budget fills from its oldest post, so one cut short shows its oldest: how many of the newest posts,
+// of `sizes` in tokens oldest first, fit in the `room` the page had for them, for the limit that shows them.
+// That smaller page may add a line pointing to older posts, which takes some of the room.
+fn newest_fit(sizes: &[f64], room: f64) -> usize {
+    sizes
+        .iter()
+        .rev()
+        .scan(0.0, |used, size| {
+            *used += size;
+            Some(*used)
+        })
+        .take_while(|used| *used <= room - 50.0)
+        .count()
+        .max(1)
+}
+
 // Lines that fit in a tool result's budget, then what was left out: for the manage tool's lists.
 pub fn within_budget(ws: &Workspace, lines: impl IntoIterator<Item = String>) -> String {
     let mut b = Budget { left: ws.limits.response_tokens - 100.0, parts: vec![], dropped: 0 };
@@ -1155,10 +1171,12 @@ impl<'a> Tools<'a> {
                 {
                     cap = (m.id - 1) as f64;
                 }
-                let mut shown = root.id;
+                let (mut shown, room, mut sizes) = (root.id, b.left, Vec::new());
                 for r in &page.replies {
                     let requested = if r.id == page.target && page.target != root.id { " ← requested" } else { "" };
-                    if b.add(format!("  {}{requested}\n{}", head(v, r, None, Some(root)), quote(&v.text(&r.text), "  "))) {
+                    let reply = format!("  {}{requested}\n{}", head(v, r, None, Some(root)), quote(&v.text(&r.text), "  "));
+                    sizes.push(tokens(&reply) + 1.0);
+                    if b.add(reply) {
                         shown = r.id;
                     }
                 }
@@ -1174,7 +1192,7 @@ impl<'a> Tools<'a> {
                 if root.dm_a.is_some() && root.dm_a == root.dm_b && root.reply_count == 0 {
                     b.add(format!("\nThis asks @{0}. Once @{0} answers, reply here with what they said; that closes it.", self.owner()));
                 }
-                Ok(b.done(&format!("read id={} limit=5 shows the newest", v.m(root.id))))
+                Ok(b.done(&format!("read id={} limit={} shows the newest", v.m(root.id), newest_fit(&sizes, room))))
             })?;
             if let Some((t, last)) = mark {
                 self.mark_read(ws, me, &[(t, last)], None)?;
@@ -1207,14 +1225,17 @@ impl<'a> Tools<'a> {
                 let older = if more { format!(" Older: read channel={name} before={}", v.m(messages[0].id)) } else { String::new() };
                 let trust = v.trust(&self.own().name).map_or(String::new(), |t| format!("\n{t}"));
                 b.add(format!("Latest {} threads, oldest first. {TRUST}{older}{trust}\n", messages.len()));
+                let (room, mut sizes) = (b.left, Vec::new());
                 for m in &messages {
                     let last = m.last_reply_at.filter(|&t| t != 0).map_or(String::new(), |t| format!(" (last reply {})", ago(t)));
-                    b.add(format!("{}{last}\n{}", head(v, m, None, None), quote(&clip(&v.text(&m.text), 300), "")));
+                    let post = format!("{}{last}\n{}", head(v, m, None, None), quote(&clip(&v.text(&m.text), 300), ""));
+                    sizes.push(tokens(&post) + 1.0);
+                    b.add(post);
                 }
                 if messages.is_empty() {
                     b.add("No posts yet.");
                 }
-                Ok(b.done("use a smaller limit"))
+                Ok(b.done(&format!("read channel={name} limit={} shows the newest", newest_fit(&sizes, room))))
             })?;
             return Ok(match read_only {
                 Some(line) => format!("{out}\n{line}"),

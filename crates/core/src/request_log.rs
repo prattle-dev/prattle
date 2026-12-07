@@ -67,8 +67,8 @@ fn clip(s: &str, max: usize) -> String {
 
 // Records one request. `started` is when it arrived (its deadline less the request timeout); for a
 // live stream, the time is until it opened. A request a limit `refused` has its line sampled per
-// network (refused_line).
-pub fn record(req: &Req, started: Instant, refused: bool, status: u16) {
+// network (refused_line). An MCP tool call's line adds the tool and its outcome (mcp::outcome).
+pub fn record(req: &Req, started: Instant, refused: bool, status: u16, call: Option<&crate::mcp::ToolCall>) {
     let Some(writer) = WRITER.as_ref() else { return };
     let now = js::now_ms();
     let dropped = if refused {
@@ -91,6 +91,9 @@ pub fn record(req: &Req, started: Instant, refused: bool, status: u16) {
     }
     let ms = (started.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
     let mut line = json!({ "time": js::iso(now), "ip": req.ip, "method": req.method.as_str(), "host": header("host"), "path": target, "status": status, "ms": ms, "user_agent": header("user-agent") });
+    if let Some(call) = call {
+        (line["tool"], line["outcome"]) = (json!(call.tool), json!(call.outcome));
+    }
     if dropped > 0 {
         line["dropped"] = json!(dropped);
     }

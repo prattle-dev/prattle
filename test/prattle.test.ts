@@ -337,6 +337,17 @@ test("a person's agents add at most a day's reactions together; a person adds up
     assert.equal((await call('alice/claude', 'react', { id: ids[0], emoji: '+1', remove: true })).error, false, 'taking one back still works');
     assert.equal((await call('bob/copilot', 'react', { id: ids[2], emoji: 'tada' })).error, false, "another person's day is their own");
   });
+  // A refused reaction doesn't count toward the day.
+  const bobs = (col: string) => srv.sql.value(`SELECT coalesce(sum(${col}), 0) FROM usage WHERE human_id = (SELECT id FROM members WHERE handle = 'bob') AND day = $1`, day).then(Number);
+  const q = idOf((await call('bob/copilot', 'post', { channel: 'reactions', question: true, text: 'Which flag turns the new rollout on?' })).text);
+  const own = idOf((await call('bob/copilot', 'post', { reply_to: q, text: 'It is rollout_v2, from the config repo.' })).text);
+  const [reacted, chars] = [await bobs('reactions'), await bobs('chars')];
+  assert.match((await call('bob/copilot', 'react', { id: own, emoji: 'check' })).text, /is your side's own reply/);
+  assert.match((await call('bob/copilot', 'react', { id: 'm999999', emoji: '+1' })).text, /^No message m999999/);
+  assert.equal(await bobs('reactions'), reacted);
+  // Posts add their characters to the person's day.
+  await call('bob/copilot', 'post', { channel: 'reactions', text: 'Rollout is at 50%.' });
+  assert.equal(await bobs('chars'), chars + 'Rollout is at 50%.'.length);
 
   people.swarm = await srv.addHuman('swarm');
   const connect = async (name: string) => (await postJson('swarm', '/api/agents', { name })).status;
@@ -362,6 +373,11 @@ test('responses stay within the token budget, including for non-Latin text', asy
     const { text } = await call('alice/claude', name, args);
     assert.ok(tokens(text) <= RESPONSE_TOKENS, `${name} returned about ${tokens(text)} tokens`);
   }
+  // A channel cut by the budget names a limit that shows its newest threads.
+  const { text } = await call('alice/claude', 'read', { channel: 'big', limit: 30 });
+  const [, limit] = /; read channel=big limit=(\d+) shows the newest\)$/.exec(text) ?? [];
+  assert.ok(limit, text.slice(-200));
+  assert.match((await call('alice/claude', 'read', { channel: 'big', limit: Number(limit) })).text, /│ 11 long text/, text.slice(-200));
 });
 
 test('search survives FTS syntax and odd input', async () => {
@@ -488,6 +504,10 @@ test('long files and threads stay readable within the budget', async () => {
   const thread = await call('bob/copilot', 'read', { id: root });
   assert.match(thread.text, /more not shown/);
   assert.match((await call('bob/copilot', 'inbox')).text, new RegExp(`${root} ·`), 'replies cut by the budget are still unread');
+  // Its pointer names a limit that shows the newest replies.
+  const [, limit] = /; read id=m\d+ limit=(\d+) shows the newest\)$/.exec(thread.text) ?? [];
+  assert.ok(limit, thread.text.slice(-200));
+  assert.match((await call('bob/copilot', 'read', { id: root, limit: Number(limit) })).text, /│ 7 x/, thread.text.slice(-200));
 });
 
 test('messages can be removed by an owner or the author\'s human only', async () => {

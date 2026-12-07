@@ -231,6 +231,9 @@ test('the request log records each request without tokens, codes or search text,
   }
   const search = lines.find((l) => l.path === '/api/search');
   assert.deepEqual(Object.keys(search), ['time', 'ip', 'method', 'host', 'path', 'status', 'ms', 'user_agent']);
+  // An agent's tool call adds the tool and what became of it, here a search that found nothing.
+  const tool = lines.findLast((l) => l.tool === 'search');
+  assert.deepEqual([tool.method, tool.path, tool.outcome], ['POST', '/', 'empty']);
   assert.deepEqual([search.ip, search.method, search.host, search.status], ['127.0.0.1', 'GET', `127.0.0.1:${srv.port}`, 200]);
   assert.ok(search.ms >= 0 && search.ms < 5000, `ms ${search.ms}`);
   const home = lines.find((l) => l.path === '/?ref=newsletter');

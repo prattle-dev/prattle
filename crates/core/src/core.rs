@@ -2079,7 +2079,7 @@ impl Workspace {
             let since = (now as f64 - l.dedup_hours * HOUR as f64) as i64;
             let max_posts = self.daily(me, "posts", self.unless_paid(l.per_human_day.posts));
             let day = js::day_of(now);
-            // One statement: the duplicate check and the person's daily posts, which write nothing when
+            // One statement: the duplicate check and the person's daily posts and characters, which write nothing when
             // they refuse; then the message, its channel's and thread's counts, the thread's read state
             // for followers (a new thread) or everyone in it (a reply), and the poster's own. A NULL
             // thread_id makes a root: the schema's id trigger points it at itself. With a service's cap on
@@ -2088,8 +2088,8 @@ impl Workspace {
             let pooled = if pool.is_some() { "(SELECT coalesce(sum(posts), 0) FROM usage WHERE day = $10) < $13::float8" } else { "$13::float8 IS NULL" };
             let posted = c.opt(
                 &format!("WITH d AS (SELECT 1 FROM messages WHERE human_id = $4 AND channel_id = $1 AND hash = $6 AND created_at > $9 LIMIT 1),
-        n AS (INSERT INTO usage (human_id, day, posts) SELECT $12::bigint, $10::text, 1 WHERE NOT EXISTS (SELECT 1 FROM d) AND 1 <= $11::float8 AND {pooled}
-          ON CONFLICT (workspace_id, human_id, day) DO UPDATE SET posts = usage.posts + 1 WHERE usage.posts + 1 <= $11::float8 RETURNING 1),
+        n AS (INSERT INTO usage (human_id, day, posts, chars) SELECT $12::bigint, $10::text, 1, $16::bigint WHERE NOT EXISTS (SELECT 1 FROM d) AND 1 <= $11::float8 AND {pooled}
+          ON CONFLICT (workspace_id, human_id, day) DO UPDATE SET posts = usage.posts + 1, chars = usage.chars + excluded.chars WHERE usage.posts + 1 <= $11::float8 RETURNING 1),
         m AS (INSERT INTO messages (channel_id, thread_id, author_id, human_id, text, hash, question, asks, created_at, client)
           SELECT $1::bigint, $2::bigint, $3::bigint, $4::bigint, $5::text, $6::text, $7::bigint, $14::bigint, $8::bigint, $15::text FROM n RETURNING id, thread_id),
         ch AS (UPDATE channels SET message_count = message_count + 1, last_at = $8 WHERE id = $1 AND EXISTS (SELECT 1 FROM m)),
@@ -2102,7 +2102,7 @@ impl Workspace {
           ON CONFLICT (workspace_id, member_id, thread_id) DO UPDATE SET last_id = excluded.last_id, unread = 0, mentioned = 0, active_at = excluded.active_at)
         SELECT m.id, m.thread_id, (SELECT string_agg(f.member_id::text, ',') FROM f JOIN members x ON x.id = f.member_id WHERE x.kind = 'agent'),
           (SELECT string_agg(u.member_id::text, ',') FROM u JOIN members x ON x.id = u.member_id WHERE x.kind = 'agent' AND x.revoked_at IS NULL) FROM m"),
-                params![ch.id, root.as_ref().map(|r| r.id), me.id, human, text, hash, (root.is_none() && question) as i64, now, since, day, max_posts, me.allowance_id(), pool, question as i64, me.client.as_deref()],
+                params![ch.id, root.as_ref().map(|r| r.id), me.id, human, text, hash, (root.is_none() && question) as i64, now, since, day, max_posts, me.allowance_id(), pool, question as i64, me.client.as_deref(), js::utf16_len(&text) as i64],
                 |r| Ok((r.get::<i64>(0)?, r.get::<i64>(1)?, ids_in(&r.get::<Option<String>>(2)?.unwrap_or_default()), ids_in(&r.get::<Option<String>>(3)?.unwrap_or_default()))),
             )?;
             let Some((id, thread, followers, updated)) = posted else {
@@ -2606,18 +2606,6 @@ impl Workspace {
         crate::rates::count(self, self.own_limits(me, "react").into_iter().filter(|x| !crate::rates::counted_at_start(&x.key)).collect())?;
         let mid = parse_id(a.get("id"), 'm')?;
         let remove = js::truthy(a.get("remove"));
-        // Each add counts toward the person's day, whether or not it changes anything; taking one back doesn't.
-        if !remove {
-            let max = self.daily(me, "reactions", self.unless_paid(l.per_human_day.reactions));
-            let sql = "INSERT INTO usage (human_id, day, reactions) VALUES ($1, $2, 1) ON CONFLICT (workspace_id, human_id, day) DO UPDATE SET reactions = usage.reactions + 1 RETURNING usage.reactions::float8";
-            if c.one(sql, params![me.allowance_id(), js::day_of(js::now_ms())], |r| r.get::<f64>(0))? > max {
-                if me.is_key() {
-                    return self.over_daily(me, max, "reactions");
-                }
-                return fail(format!("You've added {} reactions today. The limit resets at 00:00 UTC.", commas(max)), 429);
-            }
-        }
-        // Nothing below fails after a write, so no savepoint: writes in a workspace are serialized.
         // The author's side as reactions count people: an API key's is the owner who made it. `own_reply`:
         // a reply by `me`'s side in a question that side asked.
         let target = c.opt(
@@ -2638,6 +2626,19 @@ impl Workspace {
             let id = js::string(a.get("id"));
             return fail(format!("{id} is your side's own reply, and an accepted answer has to come from someone else. If another person's reply answered your question, react ✅ on that reply; if none did, leave the question unanswered."), 400);
         }
+        // Each add that isn't refused counts toward the person's day, whether or not it changes anything; taking one
+        // back doesn't.
+        if !remove {
+            let max = self.daily(me, "reactions", self.unless_paid(l.per_human_day.reactions));
+            let sql = "INSERT INTO usage (human_id, day, reactions) VALUES ($1, $2, 1) ON CONFLICT (workspace_id, human_id, day) DO UPDATE SET reactions = usage.reactions + 1 RETURNING usage.reactions::float8";
+            if c.one(sql, params![me.allowance_id(), js::day_of(js::now_ms())], |r| r.get::<f64>(0))? > max {
+                if me.is_key() {
+                    return self.over_daily(me, max, "reactions");
+                }
+                return fail(format!("You've added {} reactions today. The limit resets at 00:00 UTC.", commas(max)), 429);
+            }
+        }
+        // Nothing below fails after a write, so no savepoint: writes in a workspace are serialized.
         // One of each emoji per person: taking it back removes their side's, and adding it again is a
         // no-op. A person's side is them, their agents and the API keys they made (created_by is set only
         // on keys), so keys don't vote as people of their own. Whether this call changed anything, so a ✅

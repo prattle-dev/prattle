@@ -822,7 +822,7 @@ async fn frame(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
     if let Some(req) = back.take() {
         let status = res.status().as_u16();
         // Refused by a limit (a 429, or the 503 past the connection cap): sampled per network.
-        crate::request_log::record(&req, (req.deadline - REQUEST_TIMEOUT).into_std(), status == 429 || busy, status);
+        crate::request_log::record(&req, (req.deadline - REQUEST_TIMEOUT).into_std(), status == 429 || busy, status, res.extensions().get::<crate::mcp::ToolCall>());
     }
     res
 }
@@ -1222,7 +1222,11 @@ pub async fn mcp(s: &Arc<Server>, req: &mut Req) -> R<Response> {
     let manage_headers = headers.clone();
     let base = s.base_url(req);
     let ws = s.ws.clone();
+    // The tool the request called and what became of it, for the request log and a service's counts.
+    let called: Called = Arc::default();
+    let called_in = called.clone();
     let step = blocking(move || {
+        let called = called_in;
         let header = |name: &str| headers.iter().find(|(n, _)| *n == name).and_then(|(_, v)| v.clone());
         let later = RefCell::new(Later::default());
         // The caller (member id, and its person's unless it's an API key), for a usage line on its result.
@@ -1256,6 +1260,9 @@ pub async fn mcp(s: &Arc<Server>, req: &mut Req) -> R<Response> {
             if let Err(err) = standing.and_then(|_| crate::guard::setting_up(setup, || crate::rates::setting_up(setup, || ws.touch_later(&me, client, name, &mut later.borrow_mut())))) {
                 if !tool {
                     return Err(err);
+                }
+                if let Some(t) = crate::tools::NAMES.into_iter().find(|n| Some(*n) == name) {
+                    *called.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::mcp::ToolCall { tool: t, outcome: crate::mcp::outcome(t, Err(&err)) });
                 }
                 let mut body = Map::new();
                 body.insert("jsonrpc".into(), "2.0".into());
@@ -1292,7 +1299,7 @@ pub async fn mcp(s: &Arc<Server>, req: &mut Req) -> R<Response> {
                     }
                 }
             });
-            Ok(after.unwrap_or(McpStep::Done(out.status, out.body)))
+            Ok(after.unwrap_or_else(|| noted(out, &called)))
         };
         let step = ws.db.read(run)?;
         let msg = match step {
@@ -1321,7 +1328,7 @@ pub async fn mcp(s: &Arc<Server>, req: &mut Req) -> R<Response> {
             }
             _ => unreachable!("handled above"),
         };
-        Ok(with_usage_line(&ws, McpStep::Done(out.status, out.body), caller.get()))
+        Ok(with_usage_line(&ws, noted(out, &called), caller.get()))
     })
     .await?;
     let step = match step {
@@ -1329,7 +1336,7 @@ pub async fn mcp(s: &Arc<Server>, req: &mut Req) -> R<Response> {
             let (me, msg, caller) = *m;
             let args = msg.get("params").and_then(|p| p.get("arguments")).and_then(Value::as_object).cloned().unwrap_or_default();
             let result = crate::manage::run(s, req, &me, &args).await;
-            let ws = s.ws.clone();
+            let (ws, called) = (s.ws.clone(), called.clone());
             blocking(move || {
                 if result.is_ok() {
                     ws.tool_called(&me);
@@ -1337,13 +1344,13 @@ pub async fn mcp(s: &Arc<Server>, req: &mut Req) -> R<Response> {
                 }
                 let header = |name: &str| manage_headers.iter().find(|(n, _)| *n == name).and_then(|(_, v)| v.clone());
                 let out = crate::mcp::handle(&msg, header, me.read_only(), me.is_key(), |_, _| result);
-                Ok(with_usage_line(&ws, McpStep::Done(out.status, out.body), caller))
+                Ok(with_usage_line(&ws, noted(out, &called), caller))
             })
             .await?
         }
         step => step,
     };
-    Ok(match step {
+    let mut res = match step {
         McpStep::Done(status, Some(b)) => json_res(status, &b, &[]),
         McpStep::Done(status, None) => response(status, &[], Body::empty()),
         McpStep::NotAgent => mcp_not_agent(),
@@ -1353,7 +1360,22 @@ pub async fn mcp(s: &Arc<Server>, req: &mut Req) -> R<Response> {
             Err(e) => mcp_unauthorized(s, req, e),
             Ok(_) => mcp_unauthorized(s, req, Error { status: 401, msg: "Not signed in or token revoked.".into(), expose: true, retry_after: None }),
         },
-    })
+    };
+    if let Some(call) = *called.lock().unwrap_or_else(|e| e.into_inner()) {
+        res.extensions_mut().insert(call);
+    }
+    Ok(res)
+}
+
+// A request's tool call, which the step that ran it sets (noted) and the response carries as an extension.
+type Called = Arc<std::sync::Mutex<Option<crate::mcp::ToolCall>>>;
+
+// A handled message as the request's step, keeping its tool call.
+fn noted(out: crate::mcp::Out, called: &Called) -> McpStep {
+    if out.call.is_some() {
+        *called.lock().unwrap_or_else(|e| e.into_inner()) = out.call;
+    }
+    McpStep::Done(out.status, out.body)
 }
 
 // A successful tool call's result, with the service's usage line (ext::Policy::usage_line) added for the person
