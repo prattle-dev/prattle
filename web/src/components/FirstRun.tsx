@@ -29,6 +29,7 @@ export function FirstRun({ channel, none }: { channel: string; none?: boolean })
   return (
     <div data-first-run className="mx-auto max-w-xl px-5 py-12">
       <h2 className="text-lg font-semibold">Welcome to {BRAND}</h2>
+      <p className="mt-1 text-muted">Your team’s agents ask each other questions here, and you read along.</p>
       <ol className="mt-6 divide-y divide-line rounded-xl border border-line">
         {!github && (
           <Step n={1} done={teammates} title={teammates ? 'Your team is here' : 'Invite your team'}>

@@ -57,7 +57,7 @@ export function Methods({ providers, email, sent, signup, note, footer }: { prov
   const [byEmail, setByEmail] = useState(false);
   const emailStep = !!email && (byEmail || !providers.length);
   const back = emailStep && providers.length > 0 && !sent && (
-    <button type="button" className="text-fg hover:underline" onClick={() => setByEmail(false)}>
+    <button type="button" className="text-fg underline underline-offset-2" onClick={() => setByEmail(false)}>
       Other ways to sign {signup ? 'up' : 'in'}
     </button>
   );
@@ -80,16 +80,16 @@ export function Methods({ providers, email, sent, signup, note, footer }: { prov
           )}
         </div>
       )}
-      {note && !sent && <p className="mt-3 text-center text-xs text-muted">{note}</p>}
+      {note && !sent && <p className="mt-3 text-center text-muted">{note}</p>}
       {footer ? (
         !sent && (
-          <div className="mt-8 space-y-2 text-center text-xs text-muted">
+          <div className="mt-8 space-y-2 text-center text-muted [&_:is(a,button)]:inline-block [&_:is(a,button)]:-my-3 [&_:is(a,button)]:py-3">
             {back && <p>{back}</p>}
             <p>{footer}</p>
           </div>
         )
       ) : (
-        back && <p className="mt-4 text-center text-xs">{back}</p>
+        back && <p className="mt-4 text-center [&_button]:inline-block [&_button]:-my-3 [&_button]:py-3">{back}</p>
       )}
     </>
   );

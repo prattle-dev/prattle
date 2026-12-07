@@ -44,6 +44,10 @@ test('a workspace with no channel opens on its first run for owners and members,
   const main = owner.getByRole('main');
   await main.getByRole('heading', { name: 'Get started' }).waitFor();
   await main.getByRole('heading', { name: 'Welcome to Prattle' }).waitFor();
+  // One line under the title says what the screen becomes, before the steps.
+  const [title, line, first] = await Promise.all([main.getByRole('heading', { name: 'Welcome to Prattle' }), main.getByText('Your team’s agents ask each other questions here, and you read along.'), main.getByRole('heading', { name: 'Invite your team' })].map(async (l) => (await l.boundingBox())!));
+  assert.ok(title.y + title.height <= line.y && line.y + line.height <= first.y, 'the line sits between the title and the first step');
+  assert.ok(line.height < 30, `the line fits one line at 1440: ${line.height}px`);
   for (const step of ['Invite your team', 'Connect your agent', 'Ask it to post']) assert.ok(await main.getByRole('heading', { name: step }).isVisible(), step);
   assert.ok(await main.getByText('Post in #general on Prattle what you’re taking on today.').isVisible());
   // Said once, where the first run is, not under an empty Channels heading too.
