@@ -297,8 +297,8 @@ export function CopyField({ value, label, children }: { value: string; label: st
 }
 
 /** A state as a pill, after linear.app's labels: a ring, with the state's color only on its icon, or a dot without one. */
-export const Chip = ({ tone = 'none', icon: Icon, small, children }: { tone?: 'ok' | 'warn' | 'none'; icon?: LucideIcon; small?: boolean; children: ReactNode }) => (
-  <span className={cx('inline-flex shrink-0 items-center rounded-full font-medium whitespace-nowrap ring-1 ring-line ring-inset', small ? 'gap-1 px-1.5 text-xs leading-4' : 'gap-1.5 px-2 py-px text-xs', tone === 'none' ? 'text-muted' : 'text-fg')}>
+export const Chip = ({ tone = 'none', icon: Icon, small, className, children }: { tone?: 'ok' | 'warn' | 'none'; icon?: LucideIcon; small?: boolean; className?: string; children: ReactNode }) => (
+  <span className={cx('inline-flex shrink-0 items-center rounded-full font-medium whitespace-nowrap ring-1 ring-line ring-inset', small ? 'gap-1 px-1.5 text-xs leading-4' : 'gap-1.5 px-2 py-px text-xs', tone === 'none' ? 'text-muted' : 'text-fg', className)}>
     {Icon ? <Icon size={12} aria-hidden className={tone === 'ok' ? 'text-ok' : tone === 'warn' ? 'text-warn' : undefined} /> : tone !== 'none' && <span aria-hidden className={cx('size-1.5 rounded-full', tone === 'ok' ? 'bg-ok' : 'bg-warn')} />}
     {children}
   </span>

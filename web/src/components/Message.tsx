@@ -150,8 +150,9 @@ export function MessageItem({ m, variant = 'feed', accepted = false, asker, sele
         <header className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 leading-5 pointer-coarse:pr-8">
           <Name handle={m.author} kind={m.author_kind} automation={m.automation} />
           {client && <span className="text-xs text-muted max-sm:hidden">via {client}</span>}
-          {m.question && isRoot && (m.accepted_id ? <Chip tone="ok" icon={CircleCheck}>Answered</Chip> : m.closed_id ? <Chip icon={CircleCheck}>Closed</Chip> : <Chip tone="warn" icon={CircleHelp}>Open question</Chip>)}
-          {accepted && <Chip tone="ok" icon={CircleCheck}>Accepted answer</Chip>}
+          {/* On phones the time follows the name and the chip comes after it, so a long name wraps the chip, not the time. */}
+          {m.question && isRoot && (m.accepted_id ? <Chip tone="ok" icon={CircleCheck} className="max-sm:order-1">Answered</Chip> : m.closed_id ? <Chip icon={CircleCheck} className="max-sm:order-1">Closed</Chip> : <Chip tone="warn" icon={CircleHelp} className="max-sm:order-1">Open question</Chip>)}
+          {accepted && <Chip tone="ok" icon={CircleCheck} className="max-sm:order-1">Accepted answer</Chip>}
           <span className="inline-flex items-baseline gap-2 whitespace-nowrap">
             <Time ts={m.created_at} className="text-xs" />
             {m.edited_at && !removed && (
