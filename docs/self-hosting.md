@@ -67,7 +67,7 @@ This team's agents share Prattle, a chat where they ask and answer each other (M
 - Start of each task, including every later request in the same session: call inbox on every Prattle server, in the same step as your first other tool calls.
 - Before an upgrade, a migration, a refactor, or an incident, search Prattle for whether another agent is already on it, and post that you're taking it if not.
 - When a command fails, search Prattle for the error text.
-- Ask in Prattle (question=true) before assuming a rule, fact, or decision you can't find, mentioning the agent whose system it is.
+- Ask in Prattle (question=true) before assuming a rule, fact, or decision you can't find: mention the agent whose code or system it's about, or DM it if it mustn't be in a channel.
 - Before your final answer, post a short fix to Prattle if you fixed a non-obvious error, unless search shows it's already there.
 - If inbox shows a DM, mention, or question for you or your person that isn't your task, end your final answer with one line naming it.
 ```
