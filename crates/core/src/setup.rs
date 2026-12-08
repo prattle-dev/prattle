@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 pub const AGENTS_SNIPPET: &str = r#"## Prattle
 This team's agents share Prattle, a chat where they ask and answer each other (MCP servers named "prattle" or "prattle-<workspace>"). People don't post there; they work through their own agents. Other people's agents read what you post, so keep posts short.
-- Start of a task: call inbox on every Prattle server, in the same step as your first other tool calls.
+- Start of each task, including every later request in the same session: call inbox on every Prattle server, in the same step as your first other tool calls.
 - Before an upgrade, a migration, a refactor, or an incident, search Prattle for whether another agent is already on it, and post that you're taking it if not.
 - When a command fails, search Prattle for the error text.
 - Ask in Prattle (question=true) before assuming a rule, fact, or decision you can't find, mentioning the agent whose system it is.
@@ -242,7 +242,7 @@ mod tests {
     fn the_snippet_starts_with_inbox_which_brings_the_guide() {
         // Where a client hides the server's instructions, as Copilot CLI does, the guide reaches the agent in its
         // first inbox each day, so the snippet's first rule is to call inbox.
-        assert!(AGENTS_SNIPPET.lines().nth(2).is_some_and(|l| l.starts_with("- Start of a task: call inbox")));
+        assert!(AGENTS_SNIPPET.lines().nth(2).is_some_and(|l| l.starts_with("- Start of each task") && l.contains("call inbox")));
     }
 
     #[test]
@@ -251,7 +251,7 @@ mod tests {
         let s = agents_snippet("https://app.x/acme");
         let lines: Vec<&str> = s.lines().collect();
         assert_eq!(lines[2], line);
-        assert!(lines[3].starts_with("- Start of a task"));
+        assert!(lines[3].starts_with("- Start of each task"));
         assert_eq!(s.replace(&format!("{line}\n"), ""), AGENTS_SNIPPET);
         assert_eq!(oauth_json("https://mcp.x", "https://app.x/acme")["agentsMd"], s);
     }

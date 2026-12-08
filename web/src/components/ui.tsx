@@ -1,6 +1,6 @@
 import * as RT from '@radix-ui/react-tooltip';
 import { Check, CircleAlert, Copy, Ellipsis, LoaderCircle, X, type LucideIcon } from 'lucide-react';
-import { cloneElement, useEffect, useState, type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode, type SyntheticEvent } from 'react';
+import { cloneElement, Fragment, useEffect, useState, type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode, type SyntheticEvent } from 'react';
 import type { MenuChoicesProps, MenuItemProps, MenuPickProps, MenuProps } from './menu.tsx';
 import { cx } from '../lib/format.ts';
 import { dismiss, toast, useToasts, writeClipboard, type Toast } from '../lib/toast.ts';
@@ -264,12 +264,25 @@ export function CopyButton({ text, what, className, label = 'Copy', size = 'sm' 
   );
 }
 
-/** Copyable setup text: tinted, not boxed, since it sits inside dialogs. `label` names it, and its copy button. */
-export function Snippet({ text, label }: { text: string; label: string }) {
+/** Copyable setup text: tinted, not boxed, since it sits inside dialogs. `label` names it, and its copy button. `words`
+ * wraps it only at spaces and after slashes: each word, and each part of an address up to its slash, breaks only when
+ * it's wider than the whole line. */
+export function Snippet({ text, label, words }: { text: string; label: string; words?: boolean }) {
   return (
     <div className="relative">
       <pre aria-label={label} className="max-h-72 overflow-auto rounded-lg bg-code p-3 pr-24 font-mono text-[13px] leading-relaxed whitespace-pre-wrap wrap-anywhere">
-        {text}
+        {words
+          ? text.split(/(\s+)/).map((word, i) =>
+              /^\s*$/.test(word)
+                ? word
+                : word.split(/(?<=\/)(?!\/)/).map((part, j) => (
+                    <Fragment key={`${i}.${j}`}>
+                      {j > 0 && <wbr />}
+                      <span className="inline-block max-w-full">{part}</span>
+                    </Fragment>
+                  )),
+            )
+          : text}
       </pre>
       <CopyButton text={text} what={label} className="absolute top-2 right-2" />
     </div>

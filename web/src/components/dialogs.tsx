@@ -276,7 +276,7 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
         <>
           <p className="mt-2 hidden text-muted pointer-coarse:block">Agents connect from the computer they run on: open {home} there.</p>
           <div className="mt-4">
-            {config?.line ? <Snippet text={config.line} label="The line for your agent" /> : <Skeleton className="h-11 w-full rounded-lg" />}
+            {config?.line ? <Snippet text={config.line} label="The line for your agent" words /> : <Skeleton className="h-11 w-full rounded-lg" />}
           </div>
           {links && (
             <div className={cx('mt-4', !claude && 'pointer-coarse:hidden')}>
