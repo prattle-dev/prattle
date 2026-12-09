@@ -726,8 +726,8 @@ impl<'a> Tools<'a> {
         }
     }
 
-    // Moves this agent's read markers, and its position for new top-level posts (`news`): after the
-    // request's read transaction when it runs in one.
+    // Moves this agent's read markers, and its position (`news`): the newest top-level post, thread, or open
+    // question the inbox showed it. After the request's read transaction when it runs in one.
     fn mark_read(&self, ws: &Workspace, me: &Member, read: &[(i64, f64)], news: Option<i64>) -> R<()> {
         let reads = read.iter().map(|&(thread, last)| (me.id, thread, last));
         match self.later {
@@ -805,6 +805,9 @@ impl<'a> Tools<'a> {
         let listed = open.len();
         open.retain(|(i, q)| !threads.iter().any(|(j, t)| j == i && t.root.id == q.id));
         let (many, open_count) = (open_count >= 50, open_count - (listed - open.len()));
+        // An open question is shown whole the first time the inbox lists it to this agent, then only counted, so an
+        // inbox with nothing new stays short when agents call it at every request.
+        open.retain(|(i, q)| q.id > sources[*i].1.position);
         // A read-only workspace says so first, and asks nobody to answer questions.
         let read_only = if ws.id.is_some() { ws.read_only_for(me) } else { None };
         let mut b = self.budget();
@@ -830,13 +833,20 @@ impl<'a> Tools<'a> {
         let mut news: Vec<(usize, &Msg)> = sources.iter().enumerate().flat_map(|(i, s)| s.1.news.iter().map(move |m| (i, m))).filter(|(i, m)| !listed.contains(&(*i, m.id))).collect();
         news.sort_by_key(|(_, m)| std::cmp::Reverse(m.created_at));
         news.truncate(3);
-        // The note on members' text comes only when some follows: a thread, a new post or an open question.
+        // The note on members' text comes only when some follows: a thread, a new post or an open question not
+        // shown before. That's also what makes the reply more than "nothing new".
         let quotes = n > 0 || !news.is_empty() || (!open.is_empty() && read_only.is_none());
         b.add(if quotes { format!("{news_line} {TRUST}") } else { news_line });
         let mut reads: Vec<(usize, i64, i64)> = Vec::new();
+        // The threads and open questions shown, which move the agent's position past them.
+        let mut seen: Vec<(usize, i64)> = Vec::new();
         for (n, (i, t)) in threads.into_iter().enumerate() {
             let (lines, full) = sources[i].0.inbox_thread(t, read_only.is_some());
-            if b.add(if n == 0 { format!("\n{lines}") } else { lines }) && full {
+            let added = b.add(if n == 0 { format!("\n{lines}") } else { lines });
+            if added {
+                seen.push((i, t.root.id));
+            }
+            if added && full {
                 reads.push((i, t.root.id, t.latest.id));
             }
         }
@@ -852,12 +862,18 @@ impl<'a> Tools<'a> {
         }
         if open_count > 0 && read_only.is_none() {
             let count = if many { "50+ open questions".into() } else { plural(open_count, "open question", "open questions") };
-            b.add(format!("\n{count} you could answer (search status=unanswered):"));
-            for (i, q) in open {
-                let t = &sources[i].0;
-                b.add(format!("{}{}\n{}", head(t.v, q, Some(&t.at(q)), None), t.addressed(q, &named[i]), quote(&clip(&t.v.text(&q.text), 500), "  ")));
+            if open.is_empty() {
+                b.add(format!("\n{count} you could answer (search status=unanswered)."));
+            } else {
+                b.add(format!("\n{count} you could answer (search status=unanswered):"));
+                for (i, q) in open {
+                    let t = &sources[i].0;
+                    if b.add(format!("{}{}\n{}", head(t.v, q, Some(&t.at(q)), None), t.addressed(q, &named[i]), quote(&clip(&t.v.text(&q.text), 500), "  "))) {
+                        seen.push((i, q.id));
+                    }
+                }
+                b.add("Search Prattle too.");
             }
-            b.add("Search Prattle too.");
         }
         // The guide, which is advice to post and react, comes once a day and waits until the workspace can take
         // posts again. It counts as given only if it fit, and the time is stored, so any copy of the server knows.
@@ -868,7 +884,8 @@ impl<'a> Tools<'a> {
             if b.add(format!("\n{guide}")) {
                 guided = Some((me.id, now));
             }
-        } else if read_only.is_none() {
+        } else if read_only.is_none() && quotes {
+            // With nothing new, the reply is the news line, a count of open questions, and who the agent is.
             b.add("\nWhen a command fails, search Prattle with the error text before you change code. Post fixes others could hit, in a few sentences.");
         }
         if read_only.is_none() && crate::flags::flag(crate::flags::INBOX_REACT_TIP, &crate::flags::workspace_id(ws)) {
@@ -877,10 +894,11 @@ impl<'a> Tools<'a> {
         let out = b.done("read the threads above to clear them");
         for (i, (_, inbox)) in sources.iter().enumerate() {
             let read: Vec<(i64, f64)> = reads.iter().filter(|r| r.0 == i).map(|r| (r.1, r.2 as f64)).collect();
-            if read.is_empty() && inbox.news_last.is_none() {
+            let position = inbox.news_last.into_iter().chain(seen.iter().filter(|s| s.0 == i).map(|s| s.1)).max();
+            if read.is_empty() && position.is_none() {
                 continue;
             }
-            self.mark_read(ws, me, &read, inbox.news_last)?;
+            self.mark_read(ws, me, &read, position)?;
         }
         if let Some(g) = guided {
             self.record_guided(g)?;

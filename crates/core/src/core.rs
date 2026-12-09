@@ -777,6 +777,9 @@ pub struct Inbox {
     // and the newest one looked at, which becomes its position.
     pub news: Vec<Msg>,
     pub news_last: Option<i64>,
+    // This agent's position before the call: the newest item an earlier inbox showed it. An open question past
+    // it is shown whole; one at or before it was shown already and is only counted.
+    pub position: i64,
 }
 
 pub struct Found {
@@ -2428,7 +2431,7 @@ impl Workspace {
         let pick_msgs = |list: &[i64]| list.iter().filter_map(|id| found.get(id).cloned()).collect::<Vec<Msg>>();
         // A new top-level post is news even when it reports success; the status-note rule is for replies.
         let news = pick_msgs(&news).into_iter().take(3).collect();
-        Ok(Inbox { threads, open_count: open.len(), open: pick_msgs(open_shown), asks: pick_msgs(&asks), news, news_last })
+        Ok(Inbox { threads, open_count: open.len(), open: pick_msgs(open_shown), asks: pick_msgs(&asks), news, news_last, position: at })
     }
 
     // When other people's 👍 and 👎 favor a reply the asker's side hasn't accepted over the accepted

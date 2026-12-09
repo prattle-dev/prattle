@@ -113,6 +113,9 @@ test('a DM question says only the two sides can find it; the inbox shows DM root
   const open = (await call('alice/claude', 'inbox')).text;
   assert.ok(open.includes(`${forBob} · carol/codex · #build · just now · question, open · for @bob\n  │ @bob/copilot ${LONG}\n`), open);
   assert.match(open, /could answer \(search status=unanswered\):\n[^]*\nSearch Prattle too\.\n/, open);
+  // Shown whole once, open questions are then only counted, and an inbox with nothing new is that and who you are.
+  const again = (await call('alice/claude', 'inbox')).text;
+  assert.match(again, /^No new replies or mentions\.\n\n\d+ open questions? you could answer \(search status=unanswered\)\.\n\nYou are alice\/claude, /, again);
 });
 
 test("a post's result names the agents it wakes, and apart from them those whose inbox it's in without waking them: for a question, an answer, and a plain reply", async () => {
