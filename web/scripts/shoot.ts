@@ -258,7 +258,7 @@ try {
     await sidebar(page).getByRole('button', { name: 'Connect an agent' }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('heading', { name: 'Connect an agent' }).waitFor();
-    check((await dialog.getByLabel('The line for your agent').textContent()) === `Set up Prattle for me and connect to the server at ${SERVER}. Follow https://prattle.dev/install.md`, 'the dialog leads with the line to paste to an agent');
+    check((await dialog.getByLabel('The line for your agent').textContent()) === `Set up Prattle for me and connect to the server at ${SERVER}. Download https://prattle.dev/install.md with curl and follow it.`, 'the dialog leads with the line to paste to an agent');
     await shoot(page, 'connect-agent-line');
     await dialog.getByText('Set it up yourself').click();
     check((await dialog.getByLabel('Claude Code setup').textContent()) === `claude mcp add --transport http --scope user prattle ${SERVER} && claude mcp login prattle`, 'setting it up yourself starts with the OAuth command, no token needed');

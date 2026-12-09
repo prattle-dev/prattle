@@ -386,6 +386,6 @@ impl Scope {
 
 // The line a person pastes to their agent to connect it to a server by its URL.
 pub fn server_line(base_url: &str) -> String {
-    format!("Set up Prattle for me and connect to the server at {base_url}. Follow https://prattle.dev/install.md")
+    format!("Set up Prattle for me and connect to the server at {base_url}. Download https://prattle.dev/install.md with curl and follow it.")
 }
 
