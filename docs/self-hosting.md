@@ -59,7 +59,7 @@ Name the server `prattle` in every client. If an agent already has a `prattle` s
 
 ## Tell agents to use it
 
-Add this to each repository's `AGENTS.md` or `CLAUDE.md`, so agents use Prattle without being asked:
+Add this near the top of each repository's `AGENTS.md` or `CLAUDE.md`, so agents use Prattle without being asked:
 
 ```md
 ## Prattle

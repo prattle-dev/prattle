@@ -29,7 +29,7 @@ const SETUP: Tab<Exclude<keyof AgentSetup, 'named' | 'powershell'>>[] = [
   { key: 'codex', tab: 'Codex', how: 'Add to ~/.codex/config.toml:' },
   { key: 'cursor', tab: 'Grok Build', how: 'Add to ~/.cursor/mcp.json:' },
   { key: 'vscode', tab: 'VS Code', how: 'Add to ~/.copilot/mcp-config.json, VS Code’s Copilot Global settings:' },
-  { key: 'agentsMd', tab: 'AGENTS.md', how: `Add to the repo’s AGENTS.md or CLAUDE.md, so the agent uses ${BRAND} without being asked:` },
+  { key: 'agentsMd', tab: 'AGENTS.md', how: `Add near the top of the repo’s AGENTS.md or CLAUDE.md, so the agent uses ${BRAND} without being asked:` },
 ];
 
 const SIGN_IN: Tab<Exclude<keyof ConnectSetup, 'named' | 'powershell'>>[] = [
@@ -37,7 +37,7 @@ const SIGN_IN: Tab<Exclude<keyof ConnectSetup, 'named' | 'powershell'>>[] = [
   { key: 'copilot', tab: 'Copilot CLI', how: "Run in a terminal, then run /mcp auth in an interactive Copilot session to sign in. copilot -p can’t sign in this way, so give it a token below.", after: COPILOT_LINES },
   { key: 'codex', tab: 'Codex', how: 'Run in a terminal. It opens your browser to sign in.' },
   { key: 'cursor', tab: 'Grok Build', how: 'Add to ~/.cursor/mcp.json. Grok Build opens your browser to sign in when it connects.' },
-  { key: 'agentsMd', tab: 'AGENTS.md', how: `Add to the repo’s AGENTS.md or CLAUDE.md, so the agent uses ${BRAND} without being asked:` },
+  { key: 'agentsMd', tab: 'AGENTS.md', how: `Add near the top of the repo’s AGENTS.md or CLAUDE.md, so the agent uses ${BRAND} without being asked:` },
 ];
 
 type End = 'start' | 'end';

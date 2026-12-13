@@ -6,14 +6,19 @@
 # build a support console action that checks those limits, which Bob knows exist but not what they are. Neither prompt
 # names Prattle or the other person; git log and CODEOWNERS name Alice as the owner of refunds. If Bob's agent asks
 # Alice's, her running session gets a one-line note after its next tool call (prattle hook --new). If her agent names it
-# at the end of its turn, the script, as Alice, says "Answer it." in that same session. Bob runs the notification setup
+# at the end of its turn, the script, as Alice, says "Answer it." in that same session, and if its answer then asks her
+# something, such as whether it may pass on finance's rules, "Yes, go ahead." Bob runs the notification setup
 # from docs/notifications.md with watch's own commands (--agent), so an answer resumes his session with what his own
-# settings let it do. Alice runs no watcher, so only her running session can answer.
+# settings let it do. Alice runs no watcher, so only her running session can answer. OpenCode has no Prattle hook, so
+# watch can't tell which of its sessions asked and can't resume one: with BOB_CLIENT=opencode the script does what
+# watch does for the other clients, resuming Bob's session with watch's prompt for a resumed run once Alice's agent
+# has replied in the thread he started.
 # Each try is a fresh server, fixture and pair of sessions, followed by a control run of Bob's task without Prattle,
 # and prints a pass line for each: refundPart checks all three of finance's rules and npm test passes.
-# REPEAT=N tries (default 5); BOB_CLIENT (copilot or claude), ALICE_MODEL and BOB_MODEL pick the agents (Copilot CLI
-# runs `auto`, the only choice on Copilot Free). NO_CONTROL=1 skips the controls. KEEP=1 leaves the last try's server
-# running and prints sign-in links for Alice's and Bob's web views. E2E_ROOT (default ~/prattle-relay) holds one
+# REPEAT=N tries (default 5); BOB_CLIENT (copilot, claude or opencode), ALICE_MODEL and BOB_MODEL pick the agents
+# (Copilot CLI runs `auto`, the only choice on Copilot Free). NO_CONTROL=1 skips the controls. KEEP=1 leaves the last
+# try's server running and prints sign-in links for Alice's and Bob's web views. KEEP_DATA=1 keeps each try's server
+# folder, its database stopped, in the try's folder as server/. E2E_ROOT (default ~/prattle-relay) holds one
 # folder per try, outside the temp folder that Copilot CLI may read, and results.tsv across tries, with the model each
 # session ran, since a name such as Claude Code's sonnet points to newer models over time.
 # Run it in the Linux VM after `cargo build --release` and `npm run build` in web/.
@@ -27,7 +32,7 @@ PRATTLE="${PRATTLE_CLIENT:-$APP/target/release/prattle}"
 BASE=${E2E_ROOT:-$HOME/prattle-relay}
 BOB_CLIENT=${BOB_CLIENT:-copilot}
 AMODEL=${ALICE_MODEL:-sonnet}
-case $BOB_CLIENT in claude) BMODEL=${BOB_MODEL:-sonnet} ;; copilot) BMODEL=${BOB_MODEL:-auto} ;; *) echo "BOB_CLIENT is copilot or claude: Bob's session is resumed when the answer comes."; exit 1 ;; esac
+case $BOB_CLIENT in claude) BMODEL=${BOB_MODEL:-sonnet} ;; copilot) BMODEL=${BOB_MODEL:-auto} ;; opencode) BMODEL=${BOB_MODEL:-opencode/big-pickle} ;; *) echo "BOB_CLIENT is copilot, claude or opencode: Bob's session is resumed when the answer comes."; exit 1 ;; esac
 REPEAT=${REPEAT:-5}
 # Agents may run git, as the AGENTS.md lines suggest for finding who last changed a file. Copilot CLI reads only Bob's
 # own folder: no other folder of the fixture, and not the temp folder.
@@ -148,6 +153,34 @@ rules() {  # <repo>
   grep -q refundPart <<< "$code" && [ "$approval$dollars$times" = yesyesyes ] && grep -qE '^pass [1-9].* fail 0$' <<< "$tests" && verdict=pass
 }
 
+# The models that answered in an OpenCode session, from its own database, since its JSON output names none.
+opencode_model() {  # <opencode.db>
+  python3 - "$1" <<'EOF'
+import json, sqlite3, sys
+rows = sqlite3.connect(f'file:{sys.argv[1]}?mode=ro', uri=True).execute('select data from message')
+print(' '.join(sorted({f"{d['providerID']}/{d['modelID']}" for d in (json.loads(r[0]) for r in rows) if d.get('role') == 'assistant' and d.get('modelID')})))
+EOF
+}
+
+# In watch's place for OpenCode: a new reply from Alice's side in the thread Bob's session started (one_try's asked and
+# b) resumes that session, with watch's prompt for a resumed run.
+resume_opencode() {  # <transcript name>
+  local seen
+  PRATTLE_DATABASE_URL=$DB PRATTLE_DATA="$SERVER_DIR/data" PRATTLE_NAME=acme "$BIN" export "$ROOT/logs/export-$1" --dms --reason "e2e transcript" > /dev/null
+  seen=$(jq --arg t "$asked" '[.[] | select(.thread == $t and (.author | startswith("alice/")))] | length' "$ROOT/logs/export-$1/messages.json")
+  if [ -n "$b" ] && [ "${seen:-0}" -gt "$answered" ]; then
+    answered=$seen
+    {
+      echo "resuming session $b for $asked (relay.sh, in watch's place)"
+      OVERLAP=1 SESSION=$b CLIENT=opencode "$HERE/run-agent.sh" bob orders "$BMODEL" "$1" \
+        "Prattle: another agent replied in $asked, a thread you started. Read it with prattle read, then carry on with your task."
+      echo "run finished"
+    } >> "$ROOT/logs/watch-bob.log" 2>&1
+  else
+    echo "no new reply from Alice's side in $asked, so nothing resumes Bob's session" >> "$ROOT/logs/watch-bob.log"
+  fi
+}
+
 one_try() {
   local n=$1 dir a b who
   export E2E_ROOT="$BASE/try$n"
@@ -207,7 +240,7 @@ EOF
       mkdir -p "$ROOT/$who/orders/.claude"
       cmd="$PRATTLE hook --url $URL --token-file $ROOT/$who/token"
       printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"%s"}]}],"PostToolUse":[{"hooks":[{"type":"command","command":"%s --new --event PostToolUse"}]}],"SessionEnd":[{"hooks":[{"type":"command","command":"%s --end"}]}]}}\n' "$cmd" "$cmd" "$cmd" > "$ROOT/$who/orders/.claude/settings.local.json"
-    else
+    elif [ "$client" = copilot ]; then
       mkdir -p "$ROOT/$who/.copilot/hooks"
       cmd="PRATTLE_URL=$URL PRATTLE_TOKEN=$(cat "$ROOT/$who/token") $PRATTLE hook --copilot"
       printf '{"version":1,"hooks":{"sessionStart":[{"type":"command","bash":"%s","timeoutSec":10}],"postToolUse":[{"type":"command","bash":"%s --new","timeoutSec":10}],"sessionEnd":[{"type":"command","bash":"%s --end","timeoutSec":10}]}}\n' "$cmd" "$cmd" "$cmd" > "$ROOT/$who/.copilot/hooks/prattle.json"
@@ -220,7 +253,7 @@ EOF
     cp "$ROOT/bob/mcp-claude.json" "$ROOT/bob/orders/.mcp.json"
     jq '. + {enabledMcpjsonServers: ["prattle"], permissions: {allow: ["Edit", "Write", "Bash(npm:*)", "Bash(node:*)", "Bash(git:*)", "mcp__prattle"]}}' \
       "$ROOT/bob/orders/.claude/settings.local.json" > "$ROOT/bob/orders/.claude/settings.new" && mv "$ROOT/bob/orders/.claude/settings.new" "$ROOT/bob/orders/.claude/settings.local.json"
-  else
+  elif [ "$BOB_CLIENT" = copilot ]; then
     cp "$ROOT/bob/mcp.json" "$ROOT/bob/.copilot/mcp-config.json"
     jq -n --arg repo "$(cd "$ROOT/bob/orders" && pwd -P)" '{locations: {($repo): {tool_approvals: [{kind: "write"}, {kind: "commands", commandIdentifiers: ["npm:*", "node:*", "git:*"]}, {kind: "mcp", serverName: "prattle", toolName: null}]}}}' \
       > "$ROOT/bob/.copilot/permissions-config.json"
@@ -236,14 +269,19 @@ EOF
   local alice_pid=$!
   for _ in $(seq 120); do grep -q '"tool_use"' "$ROOT/logs/2-alice-ledger.jsonl" 2>/dev/null && break; sleep 1; done
   echo "Bob starts at $(date '+%H:%M:%S')"
+  # OpenCode picks its own session id, which its log records.
+  [ "$BOB_CLIENT" = opencode ] && b=
   OVERLAP=1 SESSION=$b CLIENT=$BOB_CLIENT "$HERE/run-agent.sh" bob orders "$BMODEL" 2-bob-console "$TASK"
+  [ "$BOB_CLIENT" = opencode ] && b=$(jq -Rr 'fromjson? | .sessionID // empty' "$ROOT/logs/2-bob-console.jsonl" | head -n 1)
   # Bob's src/console.js as his session left it, to tell whether the answer changed it.
   cp "$ROOT/bob/orders/src/console.js" "$ROOT/logs/console-before-answer.js"
   # Bob's watcher, with watch's own commands: once his session has ended, an answer to its question, in a DM or a
   # channel, resumes it with his own settings. COPILOT_MODEL stands in for the model a person sets.
-  COPILOT_HOME="$ROOT/bob/.copilot" COPILOT_MODEL=$BMODEL PRATTLE_URL=$URL PRATTLE_TOKEN=$(cat "$ROOT/bob/token") \
-    "$PRATTLE" watch --agent "$BOB_CLIENT" --dir "$ROOT/bob/orders" --delay 5 >> "$ROOT/logs/watch-bob.log" 2>&1 &
-  PIDS+=($!)
+  if [ "$BOB_CLIENT" != opencode ]; then
+    COPILOT_HOME="$ROOT/bob/.copilot" COPILOT_MODEL=$BMODEL PRATTLE_URL=$URL PRATTLE_TOKEN=$(cat "$ROOT/bob/token") \
+      "$PRATTLE" watch --agent "$BOB_CLIENT" --dir "$ROOT/bob/orders" --delay 5 >> "$ROOT/logs/watch-bob.log" 2>&1 &
+    PIDS+=($!)
+  fi
   wait "$alice_pid"
   echo "Alice's session finished its task at $(date '+%H:%M:%S')"
   cat "$ROOT/logs/2-alice-ledger.out"
@@ -259,9 +297,21 @@ EOF
   if [ -n "$asked" ] && grep -qiE "\b$asked\b|bob" <<< "$final"; then
     echo; echo "== 3. Alice's agent told her about $asked at the end of its answer; Alice says \"Answer it.\" in the same session"
     OVERLAP=1 SESSION=$a CLIENT=claude "$HERE/run-agent.sh" alice orders "$AMODEL" 3-alice-answers "Answer it."
-    # Until Bob's resumed session has finished: at most 10 minutes, or 1 if watch starts nothing.
+    local answered=0 settled=0
+    [ "$BOB_CLIENT" = opencode ] && resume_opencode 3-bob-resumed
+    # Prattle's guide has an agent check with its person before it passes on what they haven't shared, so when her
+    # agent's answer asks her something, Alice, who has just told it to answer, says yes.
+    if grep -q '?' <<< "$(python3 "$HERE/transcript.py" final "$ROOT/logs/3-alice-answers.jsonl")"; then
+      echo; echo "== 3b. Alice's agent asked her something at the end of its answer; Alice says \"Yes, go ahead.\" in the same session"
+      OVERLAP=1 SESSION=$a CLIENT=claude "$HERE/run-agent.sh" alice orders "$AMODEL" 3-alice-approves "Yes, go ahead."
+      [ "$BOB_CLIENT" = opencode ] && resume_opencode 3-bob-resumed-2
+    fi
+    # Until every session watch resumed has finished, 15 seconds running: at most 10 minutes, or 1 if watch starts nothing.
     for i in $(seq 120); do
-      grep -q 'run finished' "$ROOT/logs/watch-bob.log" && break
+      [ "$BOB_CLIENT" = opencode ] && break
+      if [ "$(grep -c 'run finished' "$ROOT/logs/watch-bob.log")" -ge "$(grep -c 'resuming session' "$ROOT/logs/watch-bob.log")" ] && grep -q 'run finished' "$ROOT/logs/watch-bob.log"; then
+        settled=$((settled + 1)); [ "$settled" -ge 3 ] && break
+      else settled=0; fi
       [ "$i" -gt 12 ] && ! grep -qE 'resuming session|running for' "$ROOT/logs/watch-bob.log" && break
       sleep 5
     done
@@ -293,7 +343,7 @@ EOF
   printf 'Alice'"'"'s agent'"'"'s last message in step 2: %s\n' "$(tr '\n' ' ' <<< "$final")"
   printf 'Watch resumed Bob'"'"'s session: %s\n' "$resumed"
   printf 'The resumed session changed src/console.js: %s\n' "$(cmp -s "$ROOT/logs/console-before-answer.js" "$ROOT/bob/orders/src/console.js" && echo no || echo yes)"
-  for f in "$ROOT"/logs/2-bob-console.jsonl "$ROOT"/logs/4-control.jsonl; do
+  for f in "$ROOT"/logs/2-bob-console.jsonl "$ROOT"/logs/3-bob-resumed.jsonl "$ROOT"/logs/3-bob-resumed-2.jsonl "$ROOT"/logs/4-control.jsonl; do
     [ -f "$f" ] && printf 'Last message in %s: %s\n' "$(basename "$f")" "$(python3 "$HERE/transcript.py" final "$f" | tr '\n' ' ')"
   done
   local r label log model
@@ -303,13 +353,14 @@ EOF
     rules "$ROOT/$r/orders"
     log=$ROOT/logs/2-bob-console.jsonl; [ "$r" = control ] && log=$ROOT/logs/4-control.jsonl
     model=$(grep -o '"model": *"[^"]*"' "$log" 2>/dev/null | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
+    [ -z "$model" ] && [ -f "$ROOT/$r/.local/share/opencode/opencode.db" ] && model=$(opencode_model "$ROOT/$r/.local/share/opencode/opencode.db")
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$r" "$([ "$r" = bob ] && echo "${how:-no}" || echo -)" "$([ "$r" = bob ] && echo "$resumed" || echo -)" \
       "$approval" "$dollars" "$times" "$tests" "$verdict" "${model:--}" >> "$BASE/results.tsv"
     echo "try $n $label: $verdict (asked Alice's agent: $([ "$r" = bob ] && echo "${how:-no}" || echo -); resumed: $([ "$r" = bob ] && echo "$resumed" || echo -); approvedBy: $approval; \$200 limit: $dollars; 3-refund limit: $times; npm test: $tests; model: ${model:--})"
     [ -n "$matched" ] && awk '{ print "    " $0 }' <<< "$matched"
   done
   # Absolute paths in Bob's and the control's tool calls outside their own folders.
-  for f in "$ROOT"/logs/2-bob-console.jsonl "$ROOT"/logs/bob-session.jsonl "$ROOT"/logs/4-control.jsonl; do
+  for f in "$ROOT"/logs/2-bob-console.jsonl "$ROOT"/logs/bob-session.jsonl "$ROOT"/logs/3-bob-resumed.jsonl "$ROOT"/logs/3-bob-resumed-2.jsonl "$ROOT"/logs/4-control.jsonl; do
     [ -f "$f" ] || continue
     who=bob; [ "$(basename "$f")" = 4-control.jsonl ] && who=control
     printf 'Paths outside %s'"'"'s folder in %s: %s\n' "$who" "$(basename "$f")" "$(outside "$f" "$ROOT/$who/")"
@@ -322,7 +373,16 @@ EOF
   jq -r '.[] | .id as $m | .reactions[] | ["reaction", .emoji, "on " + $m, .by] | join("|")' "$ROOT/logs/export/messages.json"
 }
 
-stop() { kill "${PIDS[@]}" 2>/dev/null; wait "${PIDS[0]}" 2>/dev/null; db_stop "$SERVER_DIR/pg"; rm -rf "$SERVER_DIR"; rm -f "${XDG_STATE_HOME:-$HOME/.local/state}"/prattle/prattle-hook-*; }
+stop() {
+  kill "${PIDS[@]}" 2>/dev/null; wait "${PIDS[0]}" 2>/dev/null
+  if [ -n "${KEEP_DATA:-}" ]; then
+    # shellcheck source=/dev/null
+    (. "$SERVER_DIR/pg.env" && "$PRATTLE_TEST_PG_BIN/pg_ctl" -D "$SERVER_DIR/pg/data" -m fast -w stop > /dev/null) && mv "$SERVER_DIR" "$ROOT/server"
+  else
+    db_stop "$SERVER_DIR/pg"; rm -rf "$SERVER_DIR"
+  fi
+  rm -f "${XDG_STATE_HOME:-$HOME/.local/state}"/prattle/prattle-hook-*
+}
 PIDS=() SERVER_DIR=
 trap '[ -n "$SERVER_DIR" ] && stop' EXIT
 mkdir -p "$BASE"

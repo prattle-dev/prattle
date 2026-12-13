@@ -174,7 +174,7 @@ GitHub Copilot CLI (then run /mcp auth in an interactive Copilot session; copilo
 Codex:
   {}
 
-So the agent uses Prattle without being asked, add this to the repo's AGENTS.md or CLAUDE.md. Copilot CLI
+So the agent uses Prattle without being asked, add this near the top of the repo's AGENTS.md or CLAUDE.md. Copilot CLI
 doesn't show its model Prattle's guide otherwise, so for it also add this to ~/.copilot/copilot-instructions.md:
 
 {}

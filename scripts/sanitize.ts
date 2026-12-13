@@ -1,11 +1,12 @@
 // Builds the server and the prattle client twice, with AddressSanitizer and with ThreadSanitizer (they
-// can't share a build), runs the unit tests, the black-box tests and a short load test against each, runs the unit tests Miri
-// can run under Miri, checks the dependencies that ship against published security advisories, and exits
+// can't share a build), runs the unit tests (without doc tests, which rustdoc would build unsanitized), the
+// black-box tests (SERVER_CMD and CLIENT_CMD naming the sanitized builds) and a short load test against each, runs the
+// unit tests Miri can run under Miri, checks the dependencies that ship against published security advisories, and exits
 // non-zero on any sanitizer or Miri report, failed test, failed call or advisory (NPM_AUDIT, below).
 //
 //   npm run sanitize                         both builds, Miri and the advisory check, every part
 //   npm run sanitize -- --only thread        one build (address or thread) with Miri and the advisory check,
-//                                            or --only audit for the advisory check alone
+//                                            or --only audit for the advisory check alone, in a few seconds
 //   npm run sanitize -- --skip bench,miri    leave out parts: build, unit, suite, bench, miri, audit
 //   npm run sanitize -- --baseline           also run the load test against the release build
 //   npm run sanitize -- --keep               keep the builds, for a later run with --skip build
@@ -28,7 +29,8 @@
 // (log_path), so a report from a server the tests started isn't lost in their output; each part's own
 // output goes to target/sanitize/<plan>/<build>/<part>.log. The summary, with each report's first
 // stack, goes to target/sanitize/<plan>/summary.md. Suppressions go in scripts/sanitize/ (asan.supp,
-// lsan.supp, tsan.supp), one commented entry per known report.
+// lsan.supp, tsan.supp): one entry for each report from a dependency that's a known false positive, or a known
+// bug with no fixed release, as narrow as the report, with its reason and a link (tsan.supp's header has how).
 //
 // Needs rustup, cargo-audit (`cargo install cargo-audit --locked`), `npm ci`, openssl, and Postgres 17 and
 // VersityGW as test/pg.ts finds them (on another machine, eval "$(scripts/test-tools.sh fetch

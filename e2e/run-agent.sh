@@ -4,7 +4,8 @@
 # their own folder, repo, token and Copilot home (so session history isn't shared), with only the Prattle MCP server and
 # narrow permissions. Claude Code runs with the machine's own sign-in but none of its user settings, hooks or auto memory;
 # each fixture (E2E_ROOT) is a new folder, so its sessions start clean. OpenCode keeps its config and sessions in the
-# person's folder and runs without plugins; it can't take a session id, so it ignores SESSION.
+# person's folder and runs without plugins; it picks its own session id, so SESSION continues a session by the id its
+# log records.
 # Every other folder under the fixture, including the logs, is locked during the run, so an agent
 # can't casually read another person's repo, token or transcript. It's the same OS user, so this
 # is not a sandbox: an agent allowed to run node could undo it. Copilot's session history search
@@ -49,12 +50,27 @@ if [ "${CLIENT:-copilot}" = claude ]; then
     --setting-sources project,local --settings '{"autoMemoryEnabled":false}' --allowedTools "${allow[@]}" \
     --output-format stream-json --verbose >&3 2>&4
 elif [ "${CLIENT:-copilot}" = opencode ]; then
-  # The same permissions as the others, and the MCP server from Claude Code's settings.
+  # The same permissions as the others, and the MCP server from Claude Code's settings, with no web search, which the
+  # others' runs don't get either. Paths outside the folder are refused, as the other clients refuse them: left as a
+  # question, `opencode run` rejects it and ends the run.
   (umask 077 && jq -n --arg extra "${EXTRA_COMMANDS:-}" --arg server "$server" --argjson prattle "$([ ${#mcp[@]} -gt 0 ] && jq --arg server "$server" '.mcpServers[$server] | {type: "remote", url, headers, enabled: true}' "$HOME_DIR/mcp-claude.json" || echo null)" \
-    '{autoupdate: false, share: "disabled", permission: {edit: "allow", webfetch: "deny", bash: ({"*": "deny", "npm *": "allow", "node *": "allow"} + ($extra | split(" ") | map(select(length > 0) | {key: "\(.) *", value: "allow"}) | from_entries))}}
+    '{autoupdate: false, share: "disabled", permission: {edit: "allow", webfetch: "deny", websearch: "deny", external_directory: "deny", bash: ({"*": "deny", "npm *": "allow", "node *": "allow"} + ($extra | split(" ") | map(select(length > 0) | {key: "\(.) *", value: "allow"}) | from_entries))}}
      + if $prattle then {mcp: {($server): $prattle}} else {} end' > "$HOME_DIR/opencode.json")
-  XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share" OPENCODE_CONFIG="$HOME_DIR/opencode.json" \
-    opencode run --pure -m "$model" --format json "$prompt" >&3 2>&4
+  # `node` runs as the same OS user, so it could read the other people's folders, the logs, and other processes'
+  # arguments and files through /proc. Where bubblewrap works, the run sees only this person's folder, OpenCode's own
+  # install under the home folder and its own processes, with the network. OpenCode looks models up in its cache, so
+  # the person's folder gets a copy of it: without one, OpenCode knows only the models it was built with.
+  sandbox=() oc=$(readlink -f "$(command -v opencode)")
+  if bwrap --unshare-pid --ro-bind / / --dev /dev --proc /proc true 2> /dev/null; then
+    sandbox=(bwrap --unshare-pid --die-with-parent --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs "$HOME")
+    case $oc in "$HOME"/*) rel=${oc#"$HOME"/} && sandbox+=(--ro-bind "$HOME/${rel%%/*}" "$HOME/${rel%%/*}") ;; esac
+    sandbox+=(--bind "$HOME_DIR" "$HOME_DIR" --chdir "$PWD" --)
+    [ -d "$HOME_DIR/.cache/opencode" ] || { [ -d "${XDG_CACHE_HOME:-$HOME/.cache}/opencode" ] && mkdir -p "$HOME_DIR/.cache" && cp -R "${XDG_CACHE_HOME:-$HOME/.cache}/opencode" "$HOME_DIR/.cache/"; }
+  else
+    echo "warning: no working bwrap (apt install bubblewrap; Ubuntu 24.04 also needs sysctl kernel.apparmor_restrict_unprivileged_userns=0), so OpenCode can read outside $HOME_DIR" >&2
+  fi
+  XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share" XDG_CACHE_HOME="$HOME_DIR/.cache" OPENCODE_CONFIG="$HOME_DIR/opencode.json" \
+    ${sandbox[@]+"${sandbox[@]}"} opencode run --pure -m "$model" ${SESSION:+--session "$SESSION"} --format json "$prompt" >&3 2>&4
 else
   shell=()
   for c in ${extra[@]+"${extra[@]}"}; do shell+=(--allow-tool "shell($c:*)"); done
