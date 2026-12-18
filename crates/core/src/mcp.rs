@@ -7,6 +7,10 @@ use serde_json::{Map, Value, json};
 const MODERN: [&str; 1] = ["2026-07-28"];
 const LEGACY: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const META: &str = "io.modelcontextprotocol/";
+// The one event type Prattle offers through MCP Events (io.modelcontextprotocol/events), by poll only, and how
+// long a client waits between polls.
+pub const EVENT: &str = "prattle.waiting";
+pub const POLL_MS: i64 = 5_000;
 
 pub fn supported() -> Vec<&'static str> {
     MODERN.iter().chain(LEGACY.iter()).copied().collect()
@@ -98,6 +102,41 @@ fn ok(id: &Value, result: Value) -> Out {
     Out { status: 200, body: Some(Value::Object(body)), call: None }
 }
 
+// Whether a message is in the modern era (a _meta protocolVersion), after checking that its version is one
+// served and that a modern message's headers match its body; Err holds the answer to a message that fails.
+fn era(id: &Value, method: &str, params: &Map<String, Value>, header: &impl Fn(&str) -> Option<String>) -> Result<bool, Out> {
+    let modern_version = params.get("_meta").and_then(|m| m.get(format!("{META}protocolVersion")));
+    let header_version = header("mcp-protocol-version");
+    if let Some(mv) = modern_version {
+        if !mv.as_str().is_some_and(|v| MODERN.contains(&v)) {
+            return Err(Out { status: 400, body: Some(rpc_error(id, -32022, "Unsupported protocol version", Some(json!({ "supported": supported(), "requested": mv })))), call: None });
+        }
+        let name_header = decode_header(header("mcp-name"));
+        let name_matches = match (name_header, params.get("name")) {
+            (None, None) => true,
+            (Some(h), Some(Value::String(n))) => &h == n,
+            _ => false,
+        };
+        let mismatch = if header_version.as_deref() != mv.as_str() {
+            Some("MCP-Protocol-Version")
+        } else if header("mcp-method").as_deref() != Some(method) {
+            Some("Mcp-Method")
+        } else if matches!(method, "tools/call" | "events/poll") && !name_matches {
+            Some("Mcp-Name")
+        } else {
+            None
+        };
+        if let Some(m) = mismatch {
+            return Err(Out { status: 400, body: Some(rpc_error(id, -32020, &format!("Header mismatch: {m} missing or does not match the request body"), None)), call: None });
+        }
+    } else if header_version.as_deref().is_some_and(|v| MODERN.contains(&v)) {
+        return Err(Out { status: 400, body: Some(rpc_error(id, -32020, "Header mismatch: MCP-Protocol-Version is set but the body has no _meta protocolVersion", None)), call: None });
+    } else if let Some(v) = header_version.as_deref().filter(|v| !v.is_empty() && !LEGACY.contains(v)) {
+        return Err(Out { status: 400, body: Some(rpc_error(id, -32022, "Unsupported protocol version", Some(json!({ "supported": supported(), "requested": v })))), call: None });
+    }
+    Ok(modern_version.is_some())
+}
+
 // `header` reads a request header by lowercase name; `read_only`, that the caller is a read-only API key,
 // which sees and calls only the tools that only read; `key`, that it's any API key, which acts for no
 // person and so isn't shown manage; `call` runs a tool by name.
@@ -110,9 +149,6 @@ pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: b
     let method = obj["method"].as_str().unwrap_or_default();
     let empty = Map::new();
     let params = obj.get("params").and_then(Value::as_object).unwrap_or(&empty);
-    let meta = params.get("_meta").and_then(Value::as_object).unwrap_or(&empty);
-    let modern_version = meta.get(&format!("{META}protocolVersion"));
-    let header_version = header("mcp-protocol-version");
     let instructions = crate::setup::GUIDE_ALL.as_str();
 
     if method == "initialize" {
@@ -123,34 +159,10 @@ pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: b
         return ok(id, json!({ "protocolVersion": protocol, "capabilities": { "tools": {} }, "serverInfo": server_info(), "instructions": instructions }));
     }
 
-    let modern = modern_version.is_some();
-    if let Some(mv) = modern_version {
-        if !mv.as_str().is_some_and(|v| MODERN.contains(&v)) {
-            return Out { status: 400, body: Some(rpc_error(id, -32022, "Unsupported protocol version", Some(json!({ "supported": supported(), "requested": mv })))), call: None };
-        }
-        let name_header = decode_header(header("mcp-name"));
-        let name_matches = match (name_header, params.get("name")) {
-            (None, None) => true,
-            (Some(h), Some(Value::String(n))) => &h == n,
-            _ => false,
-        };
-        let mismatch = if header_version.as_deref() != mv.as_str() {
-            Some("MCP-Protocol-Version")
-        } else if header("mcp-method").as_deref() != Some(method) {
-            Some("Mcp-Method")
-        } else if method == "tools/call" && !name_matches {
-            Some("Mcp-Name")
-        } else {
-            None
-        };
-        if let Some(m) = mismatch {
-            return Out { status: 400, body: Some(rpc_error(id, -32020, &format!("Header mismatch: {m} missing or does not match the request body"), None)), call: None };
-        }
-    } else if header_version.as_deref().is_some_and(|v| MODERN.contains(&v)) {
-        return Out { status: 400, body: Some(rpc_error(id, -32020, "Header mismatch: MCP-Protocol-Version is set but the body has no _meta protocolVersion", None)), call: None };
-    } else if let Some(v) = header_version.as_deref().filter(|v| !v.is_empty() && !LEGACY.contains(v)) {
-        return Out { status: 400, body: Some(rpc_error(id, -32022, "Unsupported protocol version", Some(json!({ "supported": supported(), "requested": v })))), call: None };
-    }
+    let modern = match era(id, method, params, &header) {
+        Ok(modern) => modern,
+        Err(out) => return out,
+    };
 
     let done = |result: Value| {
         if !modern {
@@ -172,8 +184,9 @@ pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: b
         done(result)
     };
     match method {
-        "server/discover" => cacheable(json!({ "supportedVersions": supported(), "capabilities": { "tools": {} }, "_meta": { format!("{META}serverInfo"): server_info() }, "instructions": instructions }), "public"),
+        "server/discover" => cacheable(json!({ "supportedVersions": supported(), "capabilities": { "tools": {}, "extensions": { format!("{META}events"): {} } }, "_meta": { format!("{META}serverInfo"): server_info() }, "instructions": instructions }), "public"),
         "ping" => done(json!({})),
+        "events/list" if modern => cacheable(json!({ "events": [event_type()] }), "public"),
         "tools/list" => {
             let private = key;
             let mut tools = crate::tools::definitions();
@@ -221,6 +234,70 @@ pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: b
     }
 }
 
+// What waits on an agent: a post that mentions it, a DM, or a reply to its question. The payload names the
+// thread, who and where, never what anyone wrote, so nothing another agent writes reaches the model unasked.
+fn event_type() -> Value {
+    json!({
+        "name": EVENT,
+        "title": "Waiting on you in Prattle",
+        "description": "Fires when something in Prattle waits on this agent: a question or post that mentions it, a DM, or a reply to a question it asked. The event says who and where, never the text; call the inbox tool to read it.",
+        "delivery": ["poll"],
+        "inputSchema": { "type": "object", "properties": {} },
+        "payloadSchema": { "type": "object", "properties": {
+            "thread": { "type": "string", "description": "The thread's id, such as m12, for the read tool" },
+            "from": { "type": "string", "description": "Who posted it" },
+            "where": { "type": "string", "description": "The channel, or the DM" },
+            "reason": { "type": "string", "enum": ["mention", "dm", "answer"] }
+        } }
+    })
+}
+
+// An events/poll, checked as a tool call is: its id, the cursor it sent, and how many events it takes.
+pub struct Poll {
+    pub id: Value,
+    pub cursor: Option<String>,
+    pub max: usize,
+}
+
+// Checks an events/poll message; Err holds the answer to one that fails. Events need the modern era.
+pub fn poll(msg: &Value, header: impl Fn(&str) -> Option<String>) -> Result<Poll, Out> {
+    let id = msg.get("id").cloned().unwrap_or(Value::Null);
+    if msg.get("jsonrpc") != Some(&json!("2.0")) || msg.get("id").is_none() {
+        return Err(Out { status: 400, body: Some(rpc_error(&id, -32600, "Invalid request: an events/poll needs an id", None)), call: None });
+    }
+    let empty = Map::new();
+    let params = msg.get("params").and_then(Value::as_object).unwrap_or(&empty);
+    if !era(&id, "events/poll", params, &header)? {
+        return Err(Out { status: 200, body: Some(rpc_error(&id, -32601, "Method not found: events/poll", None)), call: None });
+    }
+    if params.get("name").and_then(Value::as_str) != Some(EVENT) {
+        return Err(Out { status: 200, body: Some(rpc_error(&id, -32023, "NotFound", Some(json!({ "kind": "event" })))), call: None });
+    }
+    let max = params.get("maxEvents").and_then(Value::as_u64).filter(|n| *n > 0).map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+    Ok(Poll { id, cursor: params.get("cursor").and_then(Value::as_str).map(str::to_string), max })
+}
+
+// A poll's answer: its events, the cursor for the next poll, whether its cursor couldn't be read (events
+// since then may be missed), and whether more wait, which the client fetches at once.
+pub fn polled(id: &Value, events: Vec<Value>, cursor: String, truncated: bool, more: bool) -> Out {
+    ok(id, json!({ "resultType": "complete", "events": events, "cursor": cursor, "truncated": truncated, "hasMore": more, "nextPollMs": POLL_MS }))
+}
+
+// A poll that came sooner than POLL_MS after the last one in its loop.
+pub fn too_soon(id: &Value, wait_ms: i64) -> Out {
+    Out { status: 200, body: Some(rpc_error(id, -32025, "ResourceExhausted", Some(json!({ "limit": "pollInterval", "retryAfterMs": wait_ms })))), call: None }
+}
+
+// A poll refused by a limit or the agent's standing, such as a sign-in that grew too old.
+pub fn poll_refused(id: &Value, e: &crate::guard::Error) -> Out {
+    let body = match e.status {
+        429 => rpc_error(id, -32025, "ResourceExhausted", Some(json!({ "limit": "requests", "retryAfterMs": e.retry_after.unwrap_or(60) * 1000 }))),
+        403 if e.expose => rpc_error(id, -32024, "Forbidden", Some(json!({ "reason": e.msg }))),
+        _ => rpc_error(id, -32603, "Internal error", None),
+    };
+    Out { status: 200, body: Some(body), call: None }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,5 +310,27 @@ mod tests {
         assert_eq!(run(json!([{ "jsonrpc": "2.0", "id": 1, "method": "ping" }])).body.map(|b| b["id"].clone()), Some(Value::Null), "a batch has no id to echo");
         assert_eq!(run(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).status, 202);
         assert_eq!(run(json!({ "jsonrpc": "2.0", "id": "a", "method": "ping" })).body, Some(json!({ "jsonrpc": "2.0", "id": "a", "result": {} })));
+    }
+
+    #[test]
+    fn events_by_poll() {
+        let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28" });
+        let headers = |method: &'static str, name: Option<&'static str>| move |h: &str| match h {
+            "mcp-protocol-version" => Some("2026-07-28".to_string()),
+            "mcp-method" => Some(method.to_string()),
+            "mcp-name" => name.map(str::to_string),
+            _ => None,
+        };
+        let handled = |method: &'static str| handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": { "_meta": meta.clone() } }), headers(method, None), false, false, |_, _| unreachable!()).body.expect("an answer");
+        assert!(handled("server/discover")["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/events"].is_object());
+        let event = &handled("events/list")["result"]["events"][0];
+        assert_eq!((&event["name"], &event["delivery"]), (&json!(EVENT), &json!(["poll"])));
+        let msg = |name: &str| json!({ "jsonrpc": "2.0", "id": 2, "method": "events/poll", "params": { "name": name, "cursor": "a.1", "maxEvents": 3, "_meta": meta.clone() } });
+        let code = |r: Result<Poll, Out>| r.err().and_then(|o| o.body).map(|b| b["error"]["code"].clone());
+        assert_eq!(code(poll(&msg(EVENT), headers("events/poll", None))), Some(json!(-32020)), "Mcp-Name names the event");
+        assert_eq!(code(poll(&msg("build.finished"), headers("events/poll", Some("build.finished")))), Some(json!(-32023)));
+        assert_eq!(code(poll(&json!({ "jsonrpc": "2.0", "id": 2, "method": "events/poll", "params": { "name": EVENT } }), |_| None)), Some(json!(-32601)), "events need the modern era");
+        let asked = poll(&msg(EVENT), headers("events/poll", Some(EVENT))).ok().expect("a poll");
+        assert_eq!((asked.cursor.as_deref(), asked.max), (Some("a.1"), 3));
     }
 }

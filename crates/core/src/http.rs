@@ -1218,6 +1218,11 @@ pub async fn mcp(s: &Arc<Server>, req: &mut Req) -> R<Response> {
     if me.is_some() && msg.is_none() {
         return Ok(mcp_parse_error());
     }
+    if let Some(m) = msg.as_ref().filter(|m| m.get("method").and_then(Value::as_str) == Some("events/poll"))
+        && let Some(token) = bearer.clone().or_else(|| req.cookie("prattle"))
+    {
+        return events_poll(s, req, m, token).await;
+    }
     let headers: Vec<(&str, Option<String>)> = ["mcp-protocol-version", "mcp-method", "mcp-name"].iter().map(|h| (*h, req.header(h))).collect();
     let manage_headers = headers.clone();
     let base = s.base_url(req);
@@ -1485,19 +1490,33 @@ impl Position {
     }
 }
 
-// GET /api/pending with an agent's token: from memory when its last answer was empty for a cursor this
-// one doesn't widen and nothing since could change it, which the position it sends back tells any task,
-// or this task kept for a hook that sends none; otherwise the token lookup, the checks, the workspace's
-// position and the agent's inbox in one read transaction. Either way its limits count in this copy's memory
-// (rates::in_memory), so a check from memory takes no round trip.
+// GET /api/pending with an agent's token (check).
 async fn hook_check(s: &Arc<Server>, req: &Req, token: String) -> R<Response> {
     let since = js::parse_number(&req.param("since").unwrap_or_default());
     let since = if since.is_nan() { 0.0 } else { since };
-    let (ws, base, key) = (s.ws.clone(), s.base_url(req), sha256_hex(&token));
+    let sent = req.param("position").filter(|p| p.len() <= 1000);
+    if let Some((answer, _)) = check(s, s.base_url(req), token.clone(), since, sent, false).await? {
+        return Ok(json_res(200, &answer, &[]));
+    }
+    let ws = s.ws.clone();
+    let why = blocking(move || ws.db.read(|c| ws.auth_failure(c, &token))).await?;
+    fail(why.unwrap_or_else(|| "Not signed in or token revoked. Use a Prattle token as \"Authorization: Bearer prattle_...\".".into()), 401)
+}
+
+// The hook's check, and an events/poll's (`poll`): what waits on the agent since `since`, with the agent's
+// id, or None for a token that doesn't sign in. From memory when its last answer was empty for a cursor
+// this one doesn't widen and nothing since could change it, which the position `sent` tells any task, or
+// this task kept for a hook that sends none; otherwise the token lookup, the checks, the workspace's
+// position and the agent's inbox in one read transaction. Either way its limits count in this copy's memory
+// (rates::in_memory), so a check from memory takes no round trip; a poll from memory doesn't count, as the
+// calls that set up an MCP session don't. A hook's answer says nothing while the agent polls for events,
+// which carry the same posts.
+async fn check(s: &Arc<Server>, base: String, token: String, since: f64, sent: Option<String>, poll: bool) -> R<Option<(Value, i64)>> {
+    let (ws, key) = (s.ws.clone(), sha256_hex(&token));
     CHECKS.fetch_add(1, Relaxed);
     let now = js::now_ms();
     let fits = |asked: f64| asked == 0.0 || (since != 0.0 && since >= asked);
-    let sent = req.param("position").filter(|p| p.len() <= 1000).and_then(|p| Position::open(&ws, &key, &p).map(|o| (o, p)));
+    let sent = sent.and_then(|p| Position::open(&ws, &key, &p).map(|o| (o, p)));
     let stands = |q: &Quiet| q.workspace == ws.db.id() && now - q.at < QUIET_MS && fits(q.since) && q.connection.is_some() && crate::events::holds(&q.positions, q.at, q.connection);
     // Its read checked the agent's standing, and an access change or the sign-in window ends it early. A
     // read-only workspace's answers carry its line for the hook, so none comes from memory.
@@ -1512,17 +1531,16 @@ async fn hook_check(s: &Arc<Server>, req: &Req, token: String) -> R<Response> {
             ws.standing(&me, &base)?;
         }
         let (w, m) = (ws.clone(), me.clone());
-        blocking(move || crate::rates::in_memory(|| w.touch(&m, None))).await?;
+        blocking(move || crate::guard::setting_up(poll, || crate::rates::setting_up(poll, || crate::rates::in_memory(|| w.touch(&m, None))))).await?;
         FROM_MEMORY.fetch_add(1, Relaxed);
-        return Ok(json_res(200, &json!({ "waiting": [], "other": 0, "text": "", "last": js::json_num(since), "position": position }), &[]));
+        return Ok(Some((json!({ "waiting": [], "other": 0, "text": "", "last": js::json_num(since), "position": position }), me.id)));
     }
     // Taken before the read: what the listener hears from then on, it hears after the read's snapshot.
     let (connection, read_at) = (crate::events::connection(), js::now_ms());
     let (w, t) = (ws.clone(), token.clone());
     let Some((mut answer, me, positions)) = blocking(move || pending(&w, &t, &base, since)).await.inspect_err(|_| forget(&key))? else {
         forget(&key);
-        let why = blocking(move || ws.db.read(|c| ws.auth_failure(c, &token))).await?;
-        return fail(why.unwrap_or_else(|| "Not signed in or token revoked. Use a Prattle token as \"Authorization: Bearer prattle_...\".".into()), 401);
+        return Ok(None);
     };
     // A paying workspace's usage line goes to the hook the way the read-only line does, which it passes on
     // at most once an hour.
@@ -1532,7 +1550,12 @@ async fn hook_check(s: &Arc<Server>, req: &Req, token: String) -> R<Response> {
     crate::events::learn(connection, &positions);
     if !(answer["waiting"].as_array().is_some_and(Vec::is_empty) && answer["other"] == 0) {
         forget(&key);
-        return Ok(json_res(200, &answer, &[]));
+        if !poll && POLLED.lock().unwrap_or_else(|e| e.into_inner()).get(&me.id).is_some_and(|at| now - at < HOOK_QUIET_MS) {
+            for (field, empty) in [("waiting", json!([])), ("other", json!(0)), ("text", json!("")), ("last", js::json_num(since))] {
+                answer[field] = empty;
+            }
+        }
+        return Ok(Some((answer, me.id)));
     }
     let until = access::sign_in_by(&me.person).map_or(read_at + QUIET_MS, |by| by.min(read_at + QUIET_MS));
     let position = Position { read_at, until, since: since.ceil() as i64, agent: me.id, person: me.human_id(), side: me.side().into(), positions: positions.clone() }.sign(&ws, &key);
@@ -1542,9 +1565,83 @@ async fn hook_check(s: &Arc<Server>, req: &Req, token: String) -> R<Response> {
     if quiet.len() >= 200_000 {
         quiet.clear();
     }
+    let agent = me.id;
     quiet.insert(key, Quiet { workspace: ws.db.id(), me, since, positions, at: read_at, connection, position });
     drop(quiet);
-    Ok(json_res(200, &answer, &[]))
+    Ok(Some((answer, agent)))
+}
+
+// When each agent last polled for events (events_poll), so its hook stays quiet for HOOK_QUIET_MS after; and
+// when each poll loop last polled, by token hash and the loop's id in its cursor. Each is
+// cleared if it grows past the agents that poll.
+static POLLED: LazyLock<std::sync::Mutex<HashMap<i64, i64>>> = LazyLock::new(Default::default);
+static POLLS: LazyLock<std::sync::Mutex<HashMap<(String, String), i64>>> = LazyLock::new(Default::default);
+const HOOK_QUIET_MS: i64 = 30_000;
+// A poll refused as too soon comes more than this early: network delays can bring two polls closer than
+// the time the client waited between them.
+const POLL_SLACK_MS: i64 = 1_000;
+
+// An events/poll (MCP Events, mcp::poll): the hook's check from the poll loop's cursor, each thread
+// waiting on the agent an event. The cursor is "<loop id>.<position>" after an empty answer and
+// "<loop id>.<ms>" after any other; a missing or unreadable one starts a new loop from now,
+// and an unreadable one also says events may have been missed (truncated).
+async fn events_poll(s: &Arc<Server>, req: &Req, msg: &Value, token: String) -> R<Response> {
+    let answer = |out: crate::mcp::Out| json_res(out.status, &out.body.unwrap_or_default(), &[]);
+    let p = match crate::mcp::poll(msg, |h| req.header(h)) {
+        Ok(p) => p,
+        Err(out) => return Ok(answer(out)),
+    };
+    let (ws, key, now) = (s.ws.clone(), sha256_hex(&token), js::now_ms());
+    let read = p.cursor.as_deref().and_then(|c| c.split_once('.')).and_then(|(sub, at)| match at.parse::<f64>() {
+        Ok(ms) if ms.is_finite() && ms > 0.0 => Some((sub.to_string(), ms, None)),
+        _ => Position::open(&ws, &key, at).map(|o| (sub.to_string(), o.since as f64, Some(at.to_string()))),
+    });
+    let truncated = p.cursor.is_some() && read.is_none();
+    let (sub, since, sent) = read.unwrap_or_else(|| (b64url(&crate::core::random_bytes(8)), now as f64, None));
+    let poll_key = (key, sub.clone());
+    if let Some(at) = POLLS.lock().unwrap_or_else(|e| e.into_inner()).get(&poll_key).filter(|at| now - **at < crate::mcp::POLL_MS - POLL_SLACK_MS) {
+        return Ok(answer(crate::mcp::too_soon(&p.id, crate::mcp::POLL_MS - (now - at))));
+    }
+    let found = match check(s, s.base_url(req), token, since, sent.filter(|p| p.len() <= 1000), true).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return Ok(mcp_unauthorized(s, req, Error { status: 401, msg: "Not signed in or token revoked.".into(), expose: true, retry_after: None })),
+        Err(e) => return Ok(answer(crate::mcp::poll_refused(&p.id, &e))),
+    };
+    let (pending, agent) = found;
+    let mut waiting: Vec<&Value> = pending["waiting"].as_array().into_iter().flatten().collect();
+    waiting.sort_by_key(|w| w["last"].as_i64());
+    let more = waiting.len() > p.max;
+    waiting.truncate(p.max);
+    let events = waiting
+        .iter()
+        .map(|w| {
+            let reason = if w["answer"] == true { json!("answer") } else { w["reason"].clone() };
+            json!({ "eventId": format!("{}.{}", w["thread"].as_str().unwrap_or_default(), w["last"]), "name": crate::mcp::EVENT, "timestamp": js::iso(w["last"].as_i64().unwrap_or_default()), "data": { "thread": w["thread"], "from": w["from"], "where": w["where"], "reason": reason } })
+        })
+        .collect();
+    let cursor = match (more, pending["position"].as_str()) {
+        (false, Some(position)) => format!("{sub}.{position}"),
+        (false, None) => format!("{sub}.{}", pending["last"]),
+        (true, _) => format!("{sub}.{}", waiting.last().map_or(json!(since), |w| w["last"].clone())),
+    };
+    let mut polls = POLLS.lock().unwrap_or_else(|e| e.into_inner());
+    if polls.len() >= 200_000 {
+        polls.clear();
+    }
+    // With more to come, the next poll comes at once.
+    if more {
+        polls.remove(&poll_key);
+    } else {
+        polls.insert(poll_key, now);
+    }
+    drop(polls);
+    let mut polled = POLLED.lock().unwrap_or_else(|e| e.into_inner());
+    if polled.len() >= 200_000 {
+        polled.clear();
+    }
+    polled.insert(agent, now);
+    drop(polled);
+    Ok(answer(crate::mcp::polled(&p.id, events, cursor, truncated, more)))
 }
 
 fn forget(key: &str) {

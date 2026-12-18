@@ -983,6 +983,26 @@ test("the hook's check answers an empty inbox from memory, and reads the databas
   assert.equal(removed.status, 401, JSON.stringify(removed));
 });
 
+test('MCP events: an agent polls for what waits on it, gets each post once, and its hook stays quiet meanwhile', async () => {
+  people.pia = await srv.addHuman('pia');
+  const t = (people['pia/claude'] = await srv.addAgent('pia', 'claude'));
+  const poll = (cursor: string | null) => rpc(t, 'events/poll', { name: 'prattle.waiting', arguments: {}, cursor }, { modern: true });
+  const wait = () => new Promise((r) => setTimeout(r, 4_100));
+  const list = (await rpc(t, 'events/list', {}, { modern: true })).body.result;
+  assert.deepEqual(list.events.map((e: any) => [e.name, e.delivery]), [['prattle.waiting', ['poll']]]);
+  const start = (await poll(null)).body.result;
+  assert.deepEqual([start.events, start.nextPollMs], [[], 5000], 'a poll with no cursor starts from now');
+  const dm = idOf((await call('bob/copilot', 'post', { to: '@pia/claude', text: 'Is the payouts job still on Node 22?', question: true })).text);
+  assert.equal((await poll(start.cursor)).body.error.code, -32025, 'a poll sooner than nextPollMs is refused');
+  await wait();
+  const got = (await poll(start.cursor)).body.result;
+  assert.deepEqual(got.events.map((e: any) => [e.name, e.data.thread, e.data.from, e.data.reason]), [['prattle.waiting', dm, 'bob/copilot', 'dm']]);
+  const hook = await (await fetch(`${srv.base}/api/pending`, as('pia/claude'))).json();
+  assert.deepEqual([hook.waiting, hook.text], [[], ''], 'its hook says nothing while it polls, so the DM comes once');
+  await wait();
+  assert.deepEqual((await poll(got.cursor)).body.result.events, [], 'the cursor moved past the DM');
+});
+
 test('/livez keeps passing while the database is away, as in a failover, and /healthz fails until it is back', async () => {
   const status = async (path: string) => (await fetch(`${srv.base}${path}`)).status;
   assert.deepEqual([await status('/healthz'), await status('/livez')], [200, 200]);

@@ -42,7 +42,7 @@ Copilot CLI, `~/.copilot/hooks/prattle.json`:
 }}
 ```
 
-Claude Code, `~/.claude/settings.json`. Codex reads the same events and output from `~/.codex/hooks.json`, and runs a hook only after you trust it in `/hooks`:
+Claude Code, `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when that's set). Codex reads the same events and output from `~/.codex/hooks.json`, and runs a hook only after you trust it in `/hooks`:
 
 ```json
 {"hooks": {
