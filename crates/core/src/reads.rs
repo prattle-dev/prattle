@@ -10,7 +10,7 @@
 //
 // Mentions: a post that names a person by their own handle (@maya, not @maya/claude) is recorded for them
 // when it's posted, and stays unread in their Mentions list until they open the list.
-use crate::core::{Channel, DELETED, Member, Workspace, can_see, parse_id};
+use crate::core::{Channel, DELETED, Member, Msg, Workspace, can_see, parse_id};
 use crate::db::{Conn, params};
 use crate::guard::{R, fail};
 use crate::http::{Req, blocking, field, json_res};
@@ -135,6 +135,17 @@ pub fn new_replies(c: &Conn, me: &Member, page: &mut Value) -> R<()> {
         }
     }
     Ok(())
+}
+
+// An open question one of the person's own agents asked (`root`): how many replies that agent hasn't read, by its
+// own read state, so the thread can say it hasn't seen them. Reading the thread, or an inbox that shows them whole,
+// clears it (events::Event::Seen).
+pub fn asker_unread(c: &Conn, me: &Member, root: &Msg) -> R<i64> {
+    if !tracked(me) || !root.open() || root.author_kind != "agent" || root.human_id != me.id {
+        return Ok(0);
+    }
+    let unread = c.opt("SELECT unread FROM thread_reads WHERE member_id = $1 AND thread_id = $2", params![root.author_id, root.id], |r| r.get::<i64>(0))?;
+    Ok(unread.unwrap_or(0))
 }
 
 // Moves a person's position in the thread of message `id` forward to `up_to`, or to its newest message

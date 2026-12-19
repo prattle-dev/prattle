@@ -1884,6 +1884,10 @@ async fn stream(s: &Arc<Server>, req: &Req, me: Member, kind: Live) -> R<Respons
                             (Event::Accepted { question, answer, channel }, Live::Events) => {
                                 visible(&ws, &me, *question).await.then(|| format!("event: accepted\ndata: {}\n\n", json!({ "type": "accepted", "message_id": answer, "question_id": question, "channel": channel })))
                             }
+                            // Only to the person whose agent asked: it drops the thread's line saying the agent hasn't read the replies.
+                            (Event::Seen { thread, channel, person }, Live::Events) if *person == me.human_id() => {
+                                Some(format!("event: message\ndata: {}\n\n", json!({ "type": "seen", "thread": thread, "channel": channel })))
+                            }
                             // Owners see who's waiting to join, under People and as a count beside Settings.
                             (Event::Access, Live::Events) if me.is_owner() => Some(format!("event: message\ndata: {}\n\n", json!({ "type": "access" }))),
                             (Event::Notify { member_id, reason, id, thread, from, channel }, Live::Notify) if *member_id == me.id => {
@@ -2756,7 +2760,12 @@ async fn thread(Digits(digits): Digits, Signed { call, me }: Signed) -> R<Respon
     let body = blocking(move || {
         ws.db.read(|c| {
             let t = ws.thread(c, &me, Some(&id), None, Some(&json!(50)))?;
-            Ok(json!({ "root": t.root.view_as(me.human_id()), "replies": t.replies.iter().map(|m| m.view_as(me.human_id())).collect::<Vec<_>>(), "more": t.more }))
+            let mut out = json!({ "root": t.root.view_as(me.human_id()), "replies": t.replies.iter().map(|m| m.view_as(me.human_id())).collect::<Vec<_>>(), "more": t.more });
+            let unread = crate::reads::asker_unread(c, &me, &t.root)?;
+            if unread > 0 {
+                out["agent_unread"] = unread.into();
+            }
+            Ok(out)
         })
     })
     .await?;

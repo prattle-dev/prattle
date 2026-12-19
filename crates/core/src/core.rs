@@ -1119,13 +1119,19 @@ impl Workspace {
         members.dedup();
         for member in members {
             let (threads, lasts): (Vec<i64>, Vec<i64>) = later.reads.iter().filter(|r| r.0 == member).map(|r| (r.1, r.2 as i64)).unzip();
-            c.exec(
-                "UPDATE thread_reads t SET last_id = greatest(t.last_id, v.last),
+            // Its open questions whose replies it has now all read: its person's web view stops saying it hasn't.
+            let seen = c.all(
+                "WITH was AS (SELECT thread_id FROM thread_reads WHERE member_id = $1 AND thread_id = ANY($2) AND unread > 0),
+        u AS (UPDATE thread_reads t SET last_id = greatest(t.last_id, v.last),
         unread = (SELECT count(*) FROM messages WHERE thread_id = v.thread AND id > greatest(t.last_id, v.last) AND author_id <> $1 AND status_only = 0),
         mentioned = CASE WHEN EXISTS (SELECT 1 FROM mentions n JOIN messages y ON y.id = n.message_id WHERE n.member_id = $1 AND y.thread_id = v.thread AND y.id > greatest(t.last_id, v.last)) THEN 1 ELSE 0 END
-      FROM unnest($2::bigint[], $3::bigint[]) AS v(thread, last) WHERE t.member_id = $1 AND t.thread_id = v.thread",
+      FROM unnest($2::bigint[], $3::bigint[]) AS v(thread, last) WHERE t.member_id = $1 AND t.thread_id = v.thread RETURNING t.thread_id, t.unread)
+      SELECT q.id, ch.name, q.human_id FROM u JOIN was ON was.thread_id = u.thread_id JOIN messages q ON q.id = u.thread_id JOIN channels ch ON ch.id = q.channel_id
+      WHERE u.unread = 0 AND q.author_id = $1 AND q.question = 1 AND q.accepted_id IS NULL AND q.closed_id IS NULL",
                 params![member, threads, lasts],
+                |r| Ok(Event::Seen { thread: r.get(0)?, channel: r.get(1)?, person: r.get(2)? }),
             )?;
+            crate::events::emit_all(c, self, seen)?;
         }
         Ok(())
     }

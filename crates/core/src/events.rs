@@ -36,6 +36,9 @@ pub enum Event {
     Revoked(Vec<i64>),
     // The asking side now accepts `answer` as an answer to `question`, or took its last ✅ back (None).
     Accepted { question: i64, answer: Option<i64>, channel: String },
+    // An agent read the replies to a question it asked, so none it hasn't read remain: its person's web view
+    // drops the line saying it hasn't seen them (reads::asker_unread).
+    Seen { thread: i64, channel: String, person: i64 },
     // The workspace's access settings changed, or who's waiting for an owner's approval: every task
     // rereads the settings into its open copies (`track`), and owners' web views refetch (http.rs).
     Access,
@@ -114,7 +117,7 @@ impl Event {
     // A post (a question, a reply, a mention, a DM), an edit or delete, a channel renamed or archived,
     // an accepted answer, or a member removed.
     fn moves_pending(&self) -> bool {
-        !matches!(self, Event::Reaction { .. } | Event::Access | Event::Renamed(_) | Event::Service)
+        !matches!(self, Event::Reaction { .. } | Event::Seen { .. } | Event::Access | Event::Renamed(_) | Event::Service)
     }
 }
 
@@ -485,6 +488,7 @@ fn objects(workspace: i64, e: &Event) -> Vec<Value> {
             one(json!({ "w": workspace, "type": "notify", "member": member_id, "reason": reason, "id": id, "thread": thread, "from": from, "channel": channel }))
         }
         Event::Accepted { question, answer, channel } => one(json!({ "w": workspace, "type": "accepted", "question": question, "answer": answer, "channel": channel })),
+        Event::Seen { thread, channel, person } => one(json!({ "w": workspace, "type": "seen", "thread": thread, "channel": channel, "person": person })),
         Event::Revoked(ids) => ids.chunks(IDS_PER_NOTICE).map(|part| json!({ "w": workspace, "type": "revoked", "ids": part })).collect(),
         Event::Access => one(json!({ "w": workspace, "type": "access" })),
         Event::Renamed(id) => one(json!({ "w": workspace, "type": "renamed", "id": id })),
@@ -511,6 +515,7 @@ fn event(v: &Value) -> Option<(i64, Event, Option<i64>)> {
         "reaction" => Event::Reaction { id: int("id")?, thread: int("thread")?, channel: text("channel")? },
         "notify" => Event::Notify { member_id: int("member")?, reason: reason(v.get("reason")?.as_str()?), id: int("id")?, thread: int("thread")?, from: text("from")?, channel: text("channel")? },
         "accepted" => Event::Accepted { question: int("question")?, answer: int("answer"), channel: text("channel")? },
+        "seen" => Event::Seen { thread: int("thread")?, channel: text("channel")?, person: int("person")? },
         "revoked" => Event::Revoked(v.get("ids")?.as_array()?.iter().map(Value::as_i64).collect::<Option<_>>()?),
         "access" => Event::Access,
         "renamed" => Event::Renamed(text("id")?),
@@ -555,6 +560,7 @@ mod tests {
             Event::Notify { member_id: 3, reason: "answered", id: 7, thread: 4, from: "bob/codex".into(), channel: "dm".into() },
             Event::Accepted { question: 4, answer: Some(7), channel: "general".into() },
             Event::Accepted { question: 4, answer: None, channel: "general".into() },
+            Event::Seen { thread: 4, channel: "general".into(), person: 2 },
             Event::Access,
             Event::Renamed("w3f9a".into()),
             Event::Service,

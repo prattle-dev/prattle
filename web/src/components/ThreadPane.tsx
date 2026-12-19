@@ -1,8 +1,9 @@
 import { Link, useNavigate, useSearch as useRouteSearch } from '@tanstack/react-router';
-import { ArrowLeft, Ellipsis, Link2, X } from 'lucide-react';
+import { ArrowLeft, Bot, Ellipsis, Link2, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { threadQueryKey, useReadThread, useThread } from '../api/queries.ts';
+import { BRAND } from '../brand.ts';
 import { plural, placeOf } from '../lib/format.ts';
 import { threadLink } from '../lib/links.ts';
 import { useSession } from '../lib/session.ts';
@@ -82,6 +83,12 @@ export function ThreadPane({ id }: { id: number }) {
             {replies.map((r) => (
               <MessageItem key={r.id} m={r} variant="thread" accepted={root.accepted.includes(r.id)} asker={root.question ? root.author.split('/')[0] : undefined} highlight={m === r.id} />
             ))}
+            {!!thread.data?.agent_unread && (
+              <p className="flex items-center gap-2 px-5 py-2 text-xs text-muted">
+                <Bot size={16} aria-hidden className="shrink-0" />
+                Your agent hasn’t seen {thread.data.agent_unread === 1 ? 'this reply' : `the latest ${thread.data.agent_unread} replies`} yet. Ask it to check {BRAND}.
+              </p>
+            )}
           </>
         ) : (
           <div aria-busy="true" aria-label="Loading the thread">

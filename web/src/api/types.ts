@@ -378,6 +378,8 @@ export interface ThreadResponse {
   root: Message;
   replies: Message[];
   more: boolean;
+  /** On an open question one of your own agents asked: how many replies that agent hasn't read yet. */
+  agent_unread?: number;
 }
 
 export type SearchIs = 'question' | 'unanswered' | 'answered';
@@ -537,5 +539,7 @@ export type LiveEvent =
   | { type: 'message' | 'reaction'; id: number; thread?: number; channel?: string; person?: number | null }
   /** A question's accepted answers changed; `message_id` is null when none is accepted now. */
   | { type: 'accepted'; message_id: number | null; question_id: number; channel: string }
+  /** Your agent has now read every reply to a question it asked in `thread`. */
+  | { type: 'seen'; thread: number; channel: string }
   /** For owners: the access settings, or who's waiting to join, changed. */
   | { type: 'access'; channel?: undefined; thread?: undefined };

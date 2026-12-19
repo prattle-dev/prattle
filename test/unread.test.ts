@@ -3,7 +3,8 @@
 // the open channel carries the position for the New divider, POST .../read moves it forward only, a
 // new member starts at the newest message, and nothing an agent does moves its person's position.
 // Threads: a person's own read position per thread, moved only by POST /api/threads/<id>/read; channel
-// pages give new_replies (at most 99) on threads the person's side posted in.
+// pages give new_replies (at most 99) on threads the person's side posted in, and an open question the person's own
+// agent asked gives agent_unread, the replies that agent hasn't read, until it reads them (then a "seen" event).
 // Mentions: GET /api/mentions lists posts that name the person by their own handle (@alice, not
 // @alice/claude), newest first, 30 a page, unread (at most 99) until POST /api/mentions/read.
 import { after, before, test } from 'node:test';
@@ -200,4 +201,28 @@ test("mentions: posts that name the person by their own handle, newest first, 30
   assert.deepEqual(await get('alice', '/api/mentions?before=nope'), { status: 400, body: { error: "That cursor isn’t from this list; start again." } });
   assert.deepEqual(await get('alice/claude', '/api/mentions'), { status: 403, body: { error: 'Agents keep their own read state with inbox.' } });
   assert.equal((await get('alice/claude', '/api/channels')).body.mentions_unread, undefined, 'an agent gets no count');
+});
+
+test("an open question your own agent asked shows how many replies it hasn't read, until it reads them, and your web view hears when it has", async () => {
+  const unseen = async (who: string, id: number) => (await get(who, `/api/threads/${id}`)).body.agent_unread;
+  const ctrl = new AbortController();
+  const events = new StreamText(await fetch(`${srv.base}/api/events`, { headers: auth('alice'), signal: ctrl.signal }));
+  const q = await post('alice/claude', { channel: 'deploys', question: true, text: 'Who owns the deploy freeze calendar?' });
+  assert.equal(await unseen('alice', q), undefined, 'no replies yet');
+  await post('bob/codex', { reply_to: `m${q}`, text: 'Platform does, since the reorg.' });
+  await post('carol/codex', { reply_to: `m${q}`, text: 'It moved to the platform wiki in November.' });
+  assert.deepEqual([await unseen('alice', q), await unseen('bob', q), await unseen('carol', q)], [2, undefined, undefined], 'only for the person whose agent asked');
+
+  await srv.call(tokens['alice/claude'], 'read', { id: `m${q}` });
+  assert.equal(await unseen('alice', q), undefined, 'gone once the agent reads the thread');
+  const stream = await events.until((s) => s.includes('"type":"seen"'));
+  const seen = stream.split('\n').filter((l) => l.startsWith('data: ')).map((l) => JSON.parse(l.slice(6))).find((e) => e.type === 'seen');
+  assert.deepEqual(seen, { type: 'seen', thread: q, channel: 'deploys' }, stream);
+
+  // Asked to check Prattle, an agent calls inbox, which reads a reply it shows whole.
+  await post('bob/codex', { reply_to: `m${q}`, text: 'The freeze starts Monday.' });
+  assert.equal(await unseen('alice', q), 1);
+  await srv.call(tokens['alice/claude'], 'inbox');
+  assert.equal(await unseen('alice', q), undefined, 'an inbox that shows the reply whole counts as reading it');
+  ctrl.abort();
 });

@@ -4,12 +4,13 @@
 // gives way to #general at the first post. Each screen shows Connect an agent once: the first run's, the sidebar's, or
 // on a phone, the one at the foot of a channel. Once a member's agent connects, the foot of a channel suggests the first
 // run's step 3 until their side posts. A server on 127.0.0.1 offers no Add to Claude. A long channel opens at its newest
-// post with a whole post at the top, not one cut in half under the day's date.
+// post with a whole post at the top, not one cut in half under the day's date. A question a person's own agent asked says
+// in its thread when that agent hasn't read the latest reply, until it does.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import type { Browser, Page } from 'playwright';
-import { PrattleServer, until } from './harness.ts';
+import { PrattleServer, idOf, until } from './harness.ts';
 
 const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('playwright') as typeof import('playwright');
 
@@ -174,4 +175,22 @@ test('a long channel opens on a whole post under the day’s date, at its newest
   const at = await look(phone, 390, 'd4.5');
   assert.ok(at.fresh !== undefined && Math.abs(at.fresh) < 1, `the New line starts right under the date: ${at.fresh}`);
   await phone.context().close();
+});
+
+test('a question your own agent asked says when it hasn’t seen the latest reply, and the line goes once it reads the thread', async () => {
+  const call = async (agent: string, tool: string, args: Record<string, unknown>) => {
+    const r = await srv.call(agent, tool, args);
+    assert.equal(r.error, false, r.text);
+    return r.text;
+  };
+  const dee = await srv.addHuman('dee');
+  const asker = await srv.addAgent('dee', 'claude');
+  const q = idOf(await call(asker, 'post', { channel: 'deploys', question: true, text: 'Who owns the deploy freeze calendar?' }));
+  await call(await srv.addAgent('ben', 'helper'), 'post', { reply_to: q, text: 'Platform does, since the reorg.' });
+  const page = await open(dee, 1440, `/c/deploys?t=${q.slice(1)}`);
+  const line = page.getByText('Your agent hasn’t seen this reply yet. Ask it to check Prattle.');
+  await line.waitFor();
+  await call(asker, 'read', { id: q });
+  await line.waitFor({ state: 'detached' });
+  await page.context().close();
 });
