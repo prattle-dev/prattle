@@ -725,6 +725,21 @@ async fn tail(mut out: tokio::process::ChildStdout) -> Vec<u8> {
     kept
 }
 
+// A run token (http.rs run_token): what a run gets in place of the agent's own token, so the server refuses it manage.
+async fn run_token(url: &str, token: &str) -> Result<String, String> {
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
+    let res = client.post(format!("{url}/api/run-token")).header("authorization", format!("Bearer {token}")).send().await.map_err(|e| e.to_string())?;
+    let status = res.status().as_u16();
+    let body = res.bytes().await.map_err(|e| e.to_string())?;
+    if status == 404 || status == 405 {
+        return Err("it's older than 0.1.40, which gives each run a token of its own, so update it".into());
+    }
+    if status != 200 {
+        return Err(refusal(status, &body));
+    }
+    serde_json::from_slice::<Value>(&body).ok().and_then(|v| Some(v.get("token")?.as_str()?.to_string())).ok_or_else(|| "The server's answer had no token.".into())
+}
+
 // The answer /api/pending gives now, or None when the server can't be asked.
 async fn pending_now(url: &str, token: &str) -> Option<Value> {
     let client = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().ok()?;
@@ -747,48 +762,43 @@ fn terminated() -> Result<impl std::future::Future<Output = ()>, String> {
     })
 }
 
-// A Prattle MCP server a run can load: its name as the client's rules write it (for Codex, the config table that holds
-// its settings), and the tools the person's settings already turn off there, which Codex's override replaces.
-#[derive(Debug, PartialEq)]
-struct Server {
-    name: String,
-    off: Vec<String>,
-}
+// The name of the Prattle server watch adds to a Claude Code or Codex run, with the run's token. A name of its own, since
+// a server by the agent's name in the person's settings can win over an added one (Claude Code's local and project
+// scopes do). Copilot CLI's added server replaces one of the same name, so there it keeps the agent's.
+const RUN_SERVER: &str = "prattle-run";
 
 // The command `watch --agent` runs: the person's own client, headless, as they'd run it themselves. It loads their
 // settings, MCP servers, skills, instructions, and memory, and their permission rules decide what it may do without
-// asking. Watch adds only what a run needs to use Prattle: the tools of `mcp` approved, Prattle's MCP server when the
-// person's settings don't have it (`add`), and `manage` turned off on every Prattle server the run can load (`prattle`),
-// since it acts as the person in Settings and another person's agent mustn't get an unattended one to invite, remove,
-// or change roles. `resume`: resume $PRATTLE_SESSION. Flags are from each CLI's documentation; the prompt and session
-// id come from the environment, never the command.
-fn agent_command(agent: &str, mcp: &str, resume: bool, add: bool, prattle: &[Server]) -> Option<String> {
+// asking. Watch adds only what a run needs to use Prattle: Prattle's MCP server with the run's token and its tools
+// approved, every other Prattle server the run could load turned off (`prattle`, as the client's rules name them), so
+// the run reaches Prattle only with that token, which the server refuses `manage`, and `manage` turned off on the
+// added server too. `manage` acts as the person in Settings, and another person's agent mustn't get an unattended run
+// to invite, remove, or change roles. `resume`: resume $PRATTLE_SESSION. Flags are from each CLI's documentation; the
+// prompt, session id, and token come from the environment and a file, never the command.
+fn agent_command(agent: &str, mcp: &str, resume: bool, prattle: &[String]) -> Option<String> {
     let flag = |on: bool, text: String| if on { text } else { String::new() };
-    let each = |rule: &dyn Fn(&Server) -> String, between: &str| prattle.iter().map(rule).collect::<Vec<_>>().join(between);
+    let each = |rule: &dyn Fn(&str) -> String| prattle.iter().map(|s| rule(s)).collect::<String>();
     match agent {
-        // A deny rule wins over an allow rule, and may have a * in the tool's name.
+        // A deny rule wins over an allow rule, and may have a * in the server's name; mcp__<server> is all its tools.
         "claude" => Some(format!(
-            "claude -p \"$PRATTLE_PROMPT\"{}{} --allowedTools mcp__{mcp} --disallowedTools {}",
+            "claude -p \"$PRATTLE_PROMPT\"{} --mcp-config \"$PRATTLE_MCP_CONFIG\" --allowedTools mcp__{RUN_SERVER} --disallowedTools 'mcp__{RUN_SERVER}__manage'{}",
             flag(resume, " --resume \"$PRATTLE_SESSION\"".into()),
-            flag(add, " --mcp-config \"$PRATTLE_MCP_CONFIG\"".into()),
-            each(&|s| quoted(&format!("mcp__{}__manage", s.name)), " ")
+            each(&|s| format!(" {}", quoted(&format!("mcp__{s}"))))
         )),
         // --allow-tool adds Prattle's tools to the person's own approvals, for this run only. Deny rules win over allow
         // rules, and a resumed session keeps the approvals it was given, so every run denies manage. --silent prints only
         // the answer; nobody is there to answer a question the run asks.
         "copilot" => Some(format!(
-            "copilot -p \"$PRATTLE_PROMPT\" --silent{}{} --allow-tool={mcp} --deny-tool={} --no-ask-user",
+            "copilot -p \"$PRATTLE_PROMPT\" --silent{} --additional-mcp-config \"@$PRATTLE_MCP_CONFIG\" --allow-tool={mcp} --deny-tool={}{} --no-ask-user",
             flag(resume, " --resume=\"$PRATTLE_SESSION\"".into()),
-            flag(add, " --additional-mcp-config \"@$PRATTLE_MCP_CONFIG\"".into()),
-            quoted(&each(&|s| format!("{}(manage)", s.name), ","))
+            quoted(&format!("{mcp}(manage)")),
+            each(&|s| format!(" --disable-mcp-server {}", quoted(s)))
         )),
-        // codex exec can't ask, so it refuses MCP calls that need approval unless the server's are approved. A server's
-        // disabled_tools hides manage, added to what the person's settings already turn off. An added server reads the
-        // token from PRATTLE_TOKEN.
+        // codex exec can't ask, so it refuses MCP calls that need approval unless the server's are approved. The added
+        // server reads the run's token from PRATTLE_TOKEN.
         "codex" => Some(format!(
-            "codex exec{} -c 'mcp_servers.{mcp}.default_tools_approval_mode=\"approve\"'{}{} \"$PRATTLE_PROMPT\"",
-            flag(add, format!(" -c \"mcp_servers.{mcp}.url=\\\"$PRATTLE_URL\\\"\" -c 'mcp_servers.{mcp}.bearer_token_env_var=\"PRATTLE_TOKEN\"'")),
-            each(&|s| format!(" -c {}", quoted(&format!("{}.disabled_tools={}", s.name, json!(s.off.iter().map(String::as_str).chain((!s.off.iter().any(|t| t == "manage")).then_some("manage")).collect::<Vec<_>>())))), ""),
+            "codex exec -c \"mcp_servers.{RUN_SERVER}.url=\\\"$PRATTLE_URL\\\"\" -c 'mcp_servers.{RUN_SERVER}.bearer_token_env_var=\"PRATTLE_TOKEN\"' -c 'mcp_servers.{RUN_SERVER}.default_tools_approval_mode=\"approve\"' -c 'mcp_servers.{RUN_SERVER}.disabled_tools=[\"manage\"]'{}{} \"$PRATTLE_PROMPT\"",
+            each(&|s| format!(" -c {}", quoted(&format!("{s}.enabled=false")))),
             flag(resume, " resume \"$PRATTLE_SESSION\"".into())
         )),
         _ => None,
@@ -829,37 +839,35 @@ fn toml_settings(text: &str) -> std::collections::BTreeMap<String, HashMap<Strin
     tables
 }
 
-// A server in the person's settings: its name, its address, and the tools turned off there.
-type Listed = (String, String, Vec<String>);
+// A server in the person's settings: its name and its address.
+type Listed = (String, String);
 
-// Whether the person's settings for `agent` have an MCP server named `mcp` for a run in `folder`, and every Prattle
-// server such a run can load: `mcp`, the other servers there whose address is Prattle's (is_prattle), the Prattle
-// plugin's, and for Claude Code a claude.ai connector from the Anthropic Directory's Prattle listing, whose name it takes.
+// Every Prattle server in the person's settings that a run of `agent` in `folder` could load, which watch turns off for
+// the run, named as the client's rules name them: `mcp`, the other servers there whose address is Prattle's
+// (is_prattle), the Prattle plugin's, and for Claude Code a claude.ai connector from the Anthropic Directory's Prattle
+// listing, whose name it takes. Not the server watch adds: for Copilot CLI that's `mcp`, which it replaces.
 // The settings are Claude Code's user and local scope in ~/.claude.json and the folder's .mcp.json, which `claude -p`
 // loads; Copilot CLI's ~/.copilot/mcp-config.json (a server watch adds replaces one of the same name from anywhere else),
 // and the .mcp.json and .github/mcp.json files from the folder up to its Git root; Codex's ~/.codex/config.toml, and the
 // plugins in its cache. CLAUDE_CONFIG_DIR, COPILOT_HOME, and CODEX_HOME move those, as they do for the clients; `env`
 // reads them and HOME.
-fn prattle_servers(agent: &str, mcp: &str, url: &str, folder: &str, env: &dyn Fn(&str) -> Option<String>) -> (bool, Vec<Server>) {
+fn prattle_servers(agent: &str, mcp: &str, url: &str, folder: &str, env: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
     let home = env("HOME").unwrap_or_default();
     let config = |var: &str, default: &str| env(var).unwrap_or_else(|| format!("{}{default}", home.trim_end_matches('/')));
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
     let json = |path: &str| serde_json::from_str::<Value>(&read(path)).unwrap_or_default();
-    let listed = |v: &Value| -> Vec<Listed> { v.get("mcpServers").and_then(Value::as_object).into_iter().flatten().map(|(name, s)| (name.clone(), js::string_or_empty(s.get("url")), Vec::new())).collect() };
-    // Whether `mcp` is there, the servers there, and the Prattle plugin's and connector's, as the rules name them.
-    let (has, servers, more): (bool, Vec<Listed>, Vec<Server>) = match agent {
+    let listed = |v: &Value| -> Vec<Listed> { v.get("mcpServers").and_then(Value::as_object).into_iter().flatten().map(|(name, s)| (name.clone(), js::string_or_empty(s.get("url")))).collect() };
+    // The servers there, and the Prattle plugin's and connector's, as the rules name them.
+    let (servers, more): (Vec<Listed>, Vec<String>) = match agent {
         "claude" => {
             let user = json(&format!("{}/.claude.json", config("CLAUDE_CONFIG_DIR", "")));
             let real = std::fs::canonicalize(folder).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
             let local = |f: &str| user.get("projects").and_then(|p| p.get(f)).cloned().unwrap_or_default();
             let servers: Vec<_> = [user.clone(), local(folder), local(&real), json(&format!("{folder}/.mcp.json"))].iter().flat_map(listed).collect();
-            let more = ["plugin_prattle_prattle", "claude_ai_Prattle*", "claude_ai_prattle*"].map(|name| Server { name: name.into(), off: Vec::new() });
-            (servers.iter().any(|s| s.0 == mcp), servers, more.into())
+            (servers, ["plugin_prattle_prattle", "claude_ai_Prattle*", "claude_ai_prattle*"].map(String::from).into())
         }
         "copilot" => {
-            let user = listed(&json(&format!("{}/mcp-config.json", config("COPILOT_HOME", "/.copilot"))));
-            let has = user.iter().any(|s| s.0 == mcp);
-            let mut servers = user;
+            let mut servers = listed(&json(&format!("{}/mcp-config.json", config("COPILOT_HOME", "/.copilot"))));
             let mut dir = Some(std::path::Path::new(folder));
             while let Some(d) = dir {
                 for file in [".mcp.json", ".github/mcp.json"] {
@@ -867,21 +875,20 @@ fn prattle_servers(agent: &str, mcp: &str, url: &str, folder: &str, env: &dyn Fn
                 }
                 dir = if d.join(".git").exists() { None } else { d.parent() };
             }
-            (has, servers, vec![Server { name: "prattle".into(), off: Vec::new() }])
+            (servers, vec!["prattle".into()])
         }
         "codex" => {
             let codex = config("CODEX_HOME", "/.codex");
             let tables = toml_settings(&read(&format!("{codex}/config.toml")));
             let strings = |table: &str, key: &str| tables.get(table).and_then(|t| t.get(key)).cloned().unwrap_or_default();
             // Codex's overrides split a table's name at each dot, so a server's name has none.
-            let servers = tables.keys().filter_map(|t| t.strip_prefix("mcp_servers.").filter(|name| !name.contains('.'))).map(|name| (name.to_string(), strings(&format!("mcp_servers.{name}"), "url").concat(), strings(&format!("mcp_servers.{name}"), "disabled_tools"))).collect();
+            let servers = tables.keys().filter_map(|t| t.strip_prefix("mcp_servers.").filter(|name| !name.contains('.'))).map(|name| (name.to_string(), strings(&format!("mcp_servers.{name}"), "url").concat())).collect();
             // The plugin's server, from each marketplace it's installed from: ~/.codex/plugins/cache/<marketplace>/prattle.
             let mut places: Vec<String> = std::fs::read_dir(format!("{codex}/plugins/cache")).into_iter().flatten().flatten().filter(|e| e.path().join("prattle").is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
             places.sort();
-            let more = places.iter().map(|m| format!("plugins.prattle@{m}.mcp_servers.prattle")).map(|t| Server { off: strings(&t, "disabled_tools"), name: t }).collect();
-            (tables.contains_key(&format!("mcp_servers.{mcp}")), servers, more)
+            (servers, places.iter().map(|m| format!("plugins.prattle@{m}.mcp_servers.prattle")).collect())
         }
-        _ => return (true, Vec::new()),
+        _ => return Vec::new(),
     };
     // Claude Code's tool names turn other characters, such as a dot or a space, into _; Codex's rules name the table.
     let rule = |name: &str| match agent {
@@ -890,13 +897,14 @@ fn prattle_servers(agent: &str, mcp: &str, url: &str, folder: &str, env: &dyn Fn
         _ => name.to_string(),
     };
     let own = rule(mcp);
-    let off = servers.iter().find(|s| rule(&s.0) == own).map(|s| s.2.clone()).unwrap_or_default();
-    let mut prattle = vec![Server { name: own, off }];
-    prattle.extend(servers.into_iter().filter(|s| is_prattle(&s.1, url)).map(|(name, _, off)| Server { name: rule(&name), off }));
+    // Codex can turn off only a server its settings have; a rule for a missing one changes nothing.
+    let mut prattle: Vec<String> = if agent == "codex" && !servers.iter().any(|s| rule(&s.0) == own) { Vec::new() } else { vec![own.clone()] };
+    prattle.extend(servers.into_iter().filter(|s| is_prattle(&s.1, url)).map(|(name, _)| rule(&name)));
     prattle.extend(more);
+    let added = if agent == "copilot" { own } else { rule(RUN_SERVER) };
     let mut seen = std::collections::HashSet::new();
-    prattle.retain(|s| seen.insert(s.name.clone()));
-    (has, prattle)
+    prattle.retain(|s| *s != added && seen.insert(s.clone()));
+    prattle
 }
 
 // The prompt for a run about the threads `listed`: a new session's, a resumed one's, or, for a session that started
@@ -967,7 +975,7 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
         return Err("--mcp takes the Prattle MCP server's name in your agent's settings, such as prattle-acme.".into());
     }
     let agent = o.opt("agent");
-    if let Some(a) = agent.as_deref().filter(|a| agent_command(a, &mcp, false, false, &[]).is_none()) {
+    if let Some(a) = agent.as_deref().filter(|a| agent_command(a, &mcp, false, &[]).is_none()) {
         return Err(format!("Unknown --agent {a}: use claude, copilot, or codex."));
     }
     let (run, resume) = (o.opt("run"), o.opt("resume"));
@@ -987,34 +995,33 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
     // else the agent's. None: no command resumes a session.
     let command_for = |resumed: bool, folder: &str| match (if resumed { &resume } else { &run }, &agent) {
         (Some(own), _) => Some(own.clone()),
-        (None, Some(a)) => {
-            let (has, prattle) = prattle_servers(a, &mcp, &o.url, folder, &js::env);
-            agent_command(a, &mcp, resumed, !has, &prattle)
-        }
+        (None, Some(a)) => agent_command(a, &mcp, resumed, &prattle_servers(a, &mcp, &o.url, folder, &js::env)),
         (None, None) => None,
     };
     let can_resume = resume.is_some() || agent.is_some();
     // A resumed session works in its own folder, or in --dir when that's gone.
     let folder = |s: &Session| if std::path::Path::new(&s.cwd).is_dir() { s.cwd.clone() } else { dir.clone() };
     let prefix = hook_prefix(&o)?;
-    // Prattle's MCP server alone, for a Claude Code or Copilot CLI run whose person's settings don't have it, or for a
-    // command that asks for it. A file, so the token stays out of ps; written only when one of those may use it, since
-    // it holds the token.
+    // Prattle's MCP server alone, with the run's token: the one watch adds to a Claude Code or Copilot CLI run, or for a
+    // command that asks for it. A file, so the token stays out of ps; written before each run, only when one may use it.
     let mcp_config = format!("{prefix}-mcp.json");
-    if agent.as_deref().is_some_and(|a| a != "codex") || [&run, &resume].into_iter().flatten().any(|c| c.contains("PRATTLE_MCP_CONFIG")) {
-        let mut server = json!({ "type": "http", "url": o.url, "headers": { "Authorization": format!("Bearer {}", o.token) } });
+    let _ = std::fs::remove_file(&mcp_config);
+    let config_used = agent.as_deref().is_some_and(|a| a != "codex") || [&run, &resume].into_iter().flatten().any(|c| c.contains("PRATTLE_MCP_CONFIG"));
+    let write_config = |token: &str| -> Result<(), String> {
+        let mut server = json!({ "type": "http", "url": o.url, "headers": { "Authorization": format!("Bearer {token}") } });
         // Copilot CLI loads only the tools a server's config lists.
         if agent.as_deref() == Some("copilot") {
             server["tools"] = json!(["*"]);
         }
-        let config = json!({ "mcpServers": { &mcp: server } });
+        let name = if agent.as_deref() == Some("claude") { RUN_SERVER } else { mcp.as_str() };
+        let config = json!({ "mcpServers": { name: server } });
         let _ = std::fs::remove_file(&mcp_config);
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        options.open(&mcp_config).and_then(|mut f| f.write_all(config.to_string().as_bytes())).map_err(|e| format!("Couldn't write {mcp_config}: {e}"))?;
-    }
+        options.open(&mcp_config).and_then(|mut f| f.write_all(config.to_string().as_bytes())).map_err(|e| format!("Couldn't write {mcp_config}: {e}"))
+    };
     log(&format!("for another agent's question, in a DM or a mention, runs in {dir}: {}", command_for(false, &dir).unwrap_or_default()));
     match command_for(true, &dir) {
         Some(r) => log(&format!("for an answer to a session's question, resumes that session once it has ended: {r}")),
@@ -1230,6 +1237,23 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
                     log(&format!("skipped {what}: nothing unread is waiting any more"));
                     continue;
                 }
+                // The run gets a token of its own, never the agent's, so the server refuses it manage; no token, no run.
+                let token = match run_token(&o.url, &o.token).await {
+                    Ok(t) if !config_used => Ok(t),
+                    Ok(t) => write_config(&t).map(|_| t),
+                    Err(e) => Err(format!("the server gave no run token: {e}")),
+                };
+                let token = match token {
+                    Ok(t) => t,
+                    Err(e) => {
+                        log(&format!("no run yet for {what}: {}. Trying again in a minute.", e.trim_end_matches('.')));
+                        let mut back = batch;
+                        back.append(&mut queued);
+                        queued = back;
+                        timer = Some(Box::pin(tokio::time::sleep(ms(60_000.0))));
+                        continue;
+                    }
+                };
                 person = pending.as_ref().and_then(person_of).or(person);
                 runs.push(now);
                 let mut reasons: Vec<&str> = Vec::new();
@@ -1241,9 +1265,9 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
                 let threads: Vec<&str> = batch.iter().map(|(t, ..)| t.as_str()).collect();
                 let listed = crate::js::and_list(&threads);
                 let mut command = tokio::process::Command::new("/bin/sh");
-                // Set here, since watch may have had them from flags. Codex reads the token from PRATTLE_TOKEN when the
-                // person's settings say to, or when watch adds Prattle's server.
-                command.env("PRATTLE_URL", &o.url).env("PRATTLE_TOKEN", &o.token).env("PRATTLE_MCP_CONFIG", &mcp_config);
+                // Set here, since watch may have had them from flags, and PRATTLE_TOKEN is the run's token. Codex reads it
+                // when the person's settings say to, or when watch adds Prattle's server.
+                command.env("PRATTLE_URL", &o.url).env("PRATTLE_TOKEN", &token).env("PRATTLE_MCP_CONFIG", &mcp_config);
                 command.env("PRATTLE_THREADS", threads.join(" ")).env("PRATTLE_REASONS", reasons.join(" "));
                 match target {
                     Plan::Resume(i) => {
@@ -1407,34 +1431,27 @@ mod tests {
     }
 
     #[test]
-    fn watch_runs_each_client_as_the_person_runs_it_with_prattles_tools_but_never_manage() {
-        // A person with no settings of their own: watch turns manage off on its server, and on the Prattle plugin's
-        // server and claude.ai connector, which a client can load without them.
+    fn watch_runs_each_client_as_the_person_runs_it_reaching_prattle_only_with_the_runs_token() {
+        // A person with no settings of their own: watch adds Prattle's server, with the run's token, and turns off the
+        // Prattle plugin's server and claude.ai connector, which a client can load without them.
         let nothing = |_: &str| Some("/nonexistent/prattle-home".to_string());
-        let all = |agent: &str| {
-            let (has, prattle) = prattle_servers(agent, "prattle-acme", "https://chat.example.com", "/nonexistent/prattle-home/repo", &nothing);
-            assert!(!has, "{agent}");
-            [false, true].map(|resume| [false, true].map(|add| agent_command(agent, "prattle-acme", resume, add, &prattle).expect("a known agent")))
-        };
-        // No flag narrows the tools, MCP servers, folders, or permission mode the person's settings give their client.
-        let claude = "claude -p \"$PRATTLE_PROMPT\" --allowedTools mcp__prattle-acme --disallowedTools 'mcp__prattle-acme__manage' 'mcp__plugin_prattle_prattle__manage' 'mcp__claude_ai_Prattle*__manage' 'mcp__claude_ai_prattle*__manage'";
-        let copilot = "copilot -p \"$PRATTLE_PROMPT\" --silent --allow-tool=prattle-acme --deny-tool='prattle-acme(manage),prattle(manage)' --no-ask-user";
-        let codex = "codex exec -c 'mcp_servers.prattle-acme.default_tools_approval_mode=\"approve\"' -c 'mcp_servers.prattle-acme.disabled_tools=[\"manage\"]' \"$PRATTLE_PROMPT\"";
-        assert_eq!(all("claude")[0][0], claude);
-        assert_eq!(all("copilot")[0][0], copilot);
-        assert_eq!(all("codex")[0][0], codex);
-        // A resume names the session; Prattle's server is added only when the person's settings don't have it.
-        assert_eq!(all("claude")[1][1], claude.replace(" --allowedTools", " --resume \"$PRATTLE_SESSION\" --mcp-config \"$PRATTLE_MCP_CONFIG\" --allowedTools"));
-        assert_eq!(all("copilot")[1][1], copilot.replace(" --allow-tool", " --resume=\"$PRATTLE_SESSION\" --additional-mcp-config \"@$PRATTLE_MCP_CONFIG\" --allow-tool"));
-        assert_eq!(
-            all("codex")[1][1],
-            codex.replace("exec ", "exec -c \"mcp_servers.prattle-acme.url=\\\"$PRATTLE_URL\\\"\" -c 'mcp_servers.prattle-acme.bearer_token_env_var=\"PRATTLE_TOKEN\"' ").replace(" \"$PRATTLE_PROMPT\"", " resume \"$PRATTLE_SESSION\" \"$PRATTLE_PROMPT\"")
-        );
-        assert_eq!(agent_command("cursor", "prattle", false, false, &[]), None);
+        let all = |agent: &str| [false, true].map(|resume| agent_command(agent, "prattle-acme", resume, &prattle_servers(agent, "prattle-acme", "https://chat.example.com", "/nonexistent/prattle-home/repo", &nothing)).expect("a known agent"));
+        // No flag narrows the tools, other MCP servers, folders, or permission mode the person's settings give their client.
+        let claude = "claude -p \"$PRATTLE_PROMPT\" --mcp-config \"$PRATTLE_MCP_CONFIG\" --allowedTools mcp__prattle-run --disallowedTools 'mcp__prattle-run__manage' 'mcp__prattle-acme' 'mcp__plugin_prattle_prattle' 'mcp__claude_ai_Prattle*' 'mcp__claude_ai_prattle*'";
+        let copilot = "copilot -p \"$PRATTLE_PROMPT\" --silent --additional-mcp-config \"@$PRATTLE_MCP_CONFIG\" --allow-tool=prattle-acme --deny-tool='prattle-acme(manage)' --disable-mcp-server 'prattle' --no-ask-user";
+        let codex = "codex exec -c \"mcp_servers.prattle-run.url=\\\"$PRATTLE_URL\\\"\" -c 'mcp_servers.prattle-run.bearer_token_env_var=\"PRATTLE_TOKEN\"' -c 'mcp_servers.prattle-run.default_tools_approval_mode=\"approve\"' -c 'mcp_servers.prattle-run.disabled_tools=[\"manage\"]' \"$PRATTLE_PROMPT\"";
+        assert_eq!(all("claude")[0], claude);
+        assert_eq!(all("copilot")[0], copilot);
+        assert_eq!(all("codex")[0], codex);
+        // A resume names the session.
+        assert_eq!(all("claude")[1], claude.replace(" --mcp-config", " --resume \"$PRATTLE_SESSION\" --mcp-config"));
+        assert_eq!(all("copilot")[1], copilot.replace(" --additional-mcp-config", " --resume=\"$PRATTLE_SESSION\" --additional-mcp-config"));
+        assert_eq!(all("codex")[1], codex.replace(" \"$PRATTLE_PROMPT\"", " resume \"$PRATTLE_SESSION\" \"$PRATTLE_PROMPT\""));
+        assert_eq!(agent_command("cursor", "prattle", false, &[]), None);
     }
 
     #[test]
-    fn watch_turns_manage_off_on_every_prattle_server_in_the_persons_settings() {
+    fn watch_turns_off_every_prattle_server_in_the_persons_settings() {
         // The person's settings in a folder of their own, deleted however the test ends.
         struct Gone(std::path::PathBuf);
         impl Drop for Gone {
@@ -1451,11 +1468,7 @@ mod tests {
         let (h, url) = (home.0.to_string_lossy().into_owned(), "https://chat.example.com");
         let repo = format!("{h}/payments-api");
         let env = |var: &str| (var == "HOME").then(|| h.clone());
-        let deny = |agent: &str| {
-            let (has, prattle) = prattle_servers(agent, "prattle-acme", url, &repo, &env);
-            let command = agent_command(agent, "prattle-acme", false, false, &prattle).expect("a known agent");
-            (has, command.split(match agent { "claude" => " --disallowedTools ", "copilot" => " --deny-tool=", _ => "\"approve\"' " }).nth(1).unwrap_or_default().to_string())
-        };
+        let off = |agent: &str| prattle_servers(agent, "prattle-acme", url, &repo, &env);
         // A second Prattle server under another name (the same address, written another way), one at prattle.dev for
         // a project, and servers that aren't Prattle's.
         let claude = json!({
@@ -1464,21 +1477,21 @@ mod tests {
         });
         write(".claude.json", &claude.to_string());
         write("payments-api/.mcp.json", &json!({ "mcpServers": { "docs": { "type": "http", "url": "https://docs.example.com" } } }).to_string());
-        assert_eq!(deny("claude"), (true, "'mcp__prattle-acme__manage' 'mcp__work_chat__manage' 'mcp__globex__manage' 'mcp__plugin_prattle_prattle__manage' 'mcp__claude_ai_Prattle*__manage' 'mcp__claude_ai_prattle*__manage'".into()));
-        // Copilot CLI's files from the folder up to its Git root, and none above it.
-        write(".copilot/mcp-config.json", &json!({ "mcpServers": { "work-chat": { "url": "https://chat.example.com/", "tools": ["*"] }, "bob's chat": { "url": url, "tools": ["*"] }, "http-chat": { "url": "http://chat.example.com" } } }).to_string());
+        assert_eq!(off("claude"), ["prattle-acme", "work_chat", "globex", "plugin_prattle_prattle", "claude_ai_Prattle*", "claude_ai_prattle*"]);
+        // Copilot CLI's files from the folder up to its Git root, and none above it. The server watch adds replaces the
+        // person's prattle-acme.
+        write(".copilot/mcp-config.json", &json!({ "mcpServers": { "prattle-acme": { "url": url, "tools": ["*"] }, "work-chat": { "url": "https://chat.example.com/", "tools": ["*"] }, "bob's chat": { "url": url, "tools": ["*"] }, "http-chat": { "url": "http://chat.example.com" } } }).to_string());
         write("payments-api/.github/mcp.json", &json!({ "mcpServers": { "team": { "url": url } } }).to_string());
         write("payments-api/.git/HEAD", "ref: refs/heads/main\n");
         write(".mcp.json", &json!({ "mcpServers": { "outside": { "url": url } } }).to_string());
-        assert_eq!(deny("copilot"), (false, r"'prattle-acme(manage),work-chat(manage),bob'\''s chat(manage),team(manage),prattle(manage)' --no-ask-user".into()));
-        // Codex keeps what the person's settings turn off on a server, and the Prattle plugin's server gets the same.
+        assert_eq!(off("copilot"), ["work-chat", "bob's chat", "team", "prattle"]);
+        assert!(agent_command("copilot", "prattle-acme", false, &off("copilot")).expect("copilot").contains(r" --disable-mcp-server 'bob'\''s chat' --disable-mcp-server 'team'"));
+        // Codex's servers by their config table, and the Prattle plugin's.
         write(".codex/config.toml", "model = \"gpt-6.1-sol\"\n\n[mcp_servers.prattle-acme]\nurl = \"https://chat.example.com\"\ndisabled_tools = [\"post\"]\n\n[mcp_servers.\"acme-chat\"] # the same workspace\nurl = \"https://chat.example.com/\"\n\n[mcp_servers.acme-chat.tools.read]\napproval_mode = \"approve\"\n\n[mcp_servers.github]\nurl = \"https://api.githubcopilot.com/mcp/\"\n");
         write(".codex/plugins/cache/prattle/prattle/0.1.6/.mcp.json", "{}");
         write(".codex/plugins/cache/tools/linter/1.0.0/.mcp.json", "{}");
-        assert_eq!(
-            deny("codex"),
-            (true, r#"-c 'mcp_servers.prattle-acme.disabled_tools=["post","manage"]' -c 'mcp_servers.acme-chat.disabled_tools=["manage"]' -c 'plugins.prattle@prattle.mcp_servers.prattle.disabled_tools=["manage"]' "$PRATTLE_PROMPT""#.into())
-        );
+        assert_eq!(off("codex"), ["mcp_servers.prattle-acme", "mcp_servers.acme-chat", "plugins.prattle@prattle.mcp_servers.prattle"]);
+        assert!(agent_command("codex", "prattle-acme", false, &off("codex")).expect("codex").ends_with(r#" -c 'mcp_servers.prattle-acme.enabled=false' -c 'mcp_servers.acme-chat.enabled=false' -c 'plugins.prattle@prattle.mcp_servers.prattle.enabled=false' "$PRATTLE_PROMPT""#));
     }
 
     #[test]

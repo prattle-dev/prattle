@@ -138,9 +138,9 @@ fn era(id: &Value, method: &str, params: &Map<String, Value>, header: &impl Fn(&
 }
 
 // `header` reads a request header by lowercase name; `read_only`, that the caller is a read-only API key,
-// which sees and calls only the tools that only read; `key`, that it's any API key, which acts for no
-// person and so isn't shown manage; `call` runs a tool by name.
-pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: bool, key: bool, call: impl FnOnce(&str, &Map<String, Value>) -> R<String>) -> Out {
+// which sees and calls only the tools that only read; `no_manage`, that it isn't shown manage: any API key, which
+// acts for no person, or a run token (core::Member::run); `call` runs a tool by name.
+pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: bool, no_manage: bool, call: impl FnOnce(&str, &Map<String, Value>) -> R<String>) -> Out {
     let obj = match msg {
         Value::Object(o) if o.get("jsonrpc") == Some(&json!("2.0")) && o.get("method").is_some_and(Value::is_string) => o,
         _ => return Out { status: 400, body: Some(rpc_error(msg.get("id").unwrap_or(&Value::Null), -32600, "Invalid request: send one JSON-RPC 2.0 message per POST", None)), call: None },
@@ -188,13 +188,13 @@ pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: b
         "ping" => done(json!({})),
         "events/list" if modern => cacheable(json!({ "events": [event_type()] }), "public"),
         "tools/list" => {
-            let private = key;
+            let private = no_manage;
             let mut tools = crate::tools::definitions();
             if let Some(all) = tools.as_array_mut() {
                 if read_only {
                     all.retain(crate::tools::reads_only);
                 }
-                if key {
+                if no_manage {
                     all.retain(|t| t["name"] != "manage");
                 }
             }

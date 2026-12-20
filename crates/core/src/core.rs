@@ -353,6 +353,8 @@ pub struct Member {
     pub access: Option<String>,
     // When an agent's inbox last carried the guide.
     pub guided_at: Option<i64>,
+    // Signed in with a run token, which `prattle watch` gives a run it starts (Workspace::run_token): no manage.
+    pub run: bool,
 }
 
 impl Member {
@@ -429,6 +431,7 @@ pub fn member_row(r: &Row) -> R<Member> {
         inbox_last: r.get(15)?,
         access: r.get(16)?,
         guided_at: r.get(17)?,
+        run: false,
     })
 }
 
@@ -1307,14 +1310,55 @@ impl Workspace {
         if !token.starts_with("prattle_") {
             return Ok(None);
         }
-        c.opt(&format!("{MEMBER}{LIVE_TOKEN}"), params![sha256_hex(token), js::now_ms()], member_row)
+        let (hash, run) = self.token_hash(c, token)?;
+        Ok(c.opt(&format!("{MEMBER}{LIVE_TOKEN}"), params![hash, js::now_ms()], member_row)?.map(|m| Member { run, ..m }))
     }
 
     // As auth, remembering whether the token signed in, for token_person.
     pub fn auth_known(&self, c: &Conn, token: &str) -> R<Option<Member>> {
-        let me = if token.starts_with("prattle_") { c.opt(&format!("{MEMBER}{LIVE_TOKEN}"), params![sha256_hex(token), js::now_ms()], member_row)? } else { None };
+        let me = if token.starts_with("prattle_") { self.auth(c, token)? } else { None };
         self.remember(token, me.as_ref());
         Ok(me)
+    }
+
+    // A run token for agent `me`: what `prattle watch` gives each run it starts, so the run never holds the agent's
+    // own token, and can't use manage with this one. prattle_[<id>_]run.<agent>.<expires>.<signature>, signed with the
+    // workspace's secret over the agent's current token, so it lasts a day at most, and ends sooner if that token is
+    // revoked or replaced.
+    pub fn run_token(&self, c: &Conn, me: &Member) -> R<(String, i64)> {
+        if !me.is_agent() || me.is_key() || me.run {
+            return fail("Only an agent's own token gets a run token.", 403);
+        }
+        let hash: Option<String> = c.opt("SELECT token_hash FROM members WHERE id = $1", params![me.id], |r| r.get(0))?.flatten();
+        let Some(hash) = hash else { return fail("This agent has no token.", 403) };
+        let expires = js::now_ms() + DAY;
+        let prefix = self.id.as_ref().map_or_else(|| format!("{TOKEN_PREFIX}_"), |id| format!("{TOKEN_PREFIX}_{id}_"));
+        Ok((format!("{prefix}run.{}.{expires}.{}", me.id, self.run_signature(me.id, expires, &hash)), expires))
+    }
+
+    fn run_signature(&self, agent: i64, expires: i64, hash: &str) -> String {
+        b64url(&hmac_sha256(self.secret.as_bytes(), format!("run.{agent}.{expires}.{hash}").as_bytes()))
+    }
+
+    // The stored hash auth looks a token up by: for a run token whose signature holds and that hasn't expired, its
+    // agent's current token's, and true; for any other, the token's own.
+    fn token_hash(&self, c: &Conn, token: &str) -> R<(String, bool)> {
+        let own = || Ok((sha256_hex(token), false));
+        let rest = token.strip_prefix("prattle_").unwrap_or_default();
+        let rest = match &self.id {
+            Some(id) => rest.strip_prefix(id.as_str()).and_then(|r| r.strip_prefix('_')).unwrap_or_default(),
+            None => rest,
+        };
+        let Some([agent, expires, signature]) = rest.strip_prefix("run.").map(|r| r.splitn(3, '.').collect::<Vec<_>>()).and_then(|p| <[&str; 3]>::try_from(p).ok()) else { return own() };
+        let (Ok(agent), Ok(expires)) = (agent.parse::<i64>(), expires.parse::<i64>()) else { return own() };
+        if expires <= js::now_ms() {
+            return own();
+        }
+        let hash: Option<String> = c.opt("SELECT token_hash FROM members WHERE id = $1 AND kind = 'agent' AND owner_id IS NOT NULL", params![agent], |r| r.get(0))?.flatten();
+        match hash {
+            Some(h) if same_bytes(self.run_signature(agent, expires, &h).as_bytes(), signature.as_bytes()) => Ok((h, true)),
+            _ => own(),
+        }
     }
 
     // Remembers the person of a token that signed in, for token_person, or forgets a token that didn't.

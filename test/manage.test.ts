@@ -1,7 +1,8 @@
 // The manage tool: an agent does what its person can do in Settings, nothing more. An owner's agent
 // changes settings and channels; a member's agent is refused what only owners can do;
-// an API key acts for no person and can't use it. Each change is in the audit log under the agent's
-// name and in its person's Mentions, where it isn't an open ask and notifies no agent.
+// an API key acts for no person and can't use it, and neither can a run token, which `prattle watch` gives each run
+// it starts in place of the agent's own token. Each change is in the audit log under the agent's name and in its
+// person's Mentions, where it isn't an open ask and notifies no agent.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { PrattleServer } from './harness.ts';
@@ -89,4 +90,31 @@ test('an owner agent changes settings and channels, a member agent and an API ke
   assert.equal((await api('/api/audit', olivia)).body.entries.find((e: { action: string }) => e.action === 'channel.created' && e.target === '#bobs-notes').actor, 'bob/claude');
   const inbox = (await srv.call(codex, 'inbox')).text;
   assert.ok(!inbox.includes('Your agent') && !inbox.includes('open ask'), inbox);
+});
+
+test("a run token works as its agent but can't use manage or get another, while the agent's own token still can, and it ends when that token is replaced", async () => {
+  const srv = new PrattleServer({ name: 'acme' });
+  servers.push(srv);
+  await srv.start();
+  const olivia = await srv.addHuman('olivia', true);
+  const claude = await srv.addAgent('olivia', 'claude');
+  const mint = async (token: string) => {
+    const res = await fetch(`${srv.base}/api/run-token`, { method: 'POST', headers: { authorization: `Bearer ${token}` } });
+    return { status: res.status, body: await res.json() };
+  };
+  const lists = async (token: string) => (await srv.rpc(token, 'tools/list')).body.result.tools.some((t: { name: string }) => t.name === 'manage');
+  const { token: run, expires_at } = (await mint(claude)).body;
+  assert.match(run, /^prattle_run\.\d+\.\d+\./);
+  assert.ok(expires_at > Date.now() + 23 * 3_600_000 && expires_at <= Date.now() + 24 * 3_600_000, 'a day');
+
+  assert.match((await srv.call(run, 'post', { channel: 'general', text: 'Taking the release notes.' })).text, /^Posted m\d+/);
+  assert.equal((await srv.call(run, 'inbox')).error, false);
+  assert.deepEqual([await lists(run), await lists(claude)], [false, true]);
+  assert.deepEqual(await srv.call(run, 'manage', { action: 'settings' }), { error: true, text: "A run that prattle watch starts can't use manage. Ask your person to do this." });
+  assert.equal((await srv.call(claude, 'manage', { action: 'settings' })).error, false, "the person's own sessions keep it");
+
+  assert.deepEqual([(await mint(run)).status, (await mint(olivia)).status], [403, 403], 'not from a run token or a person');
+  assert.equal((await srv.rpc(run.replace(/\.(\d+)\./, (_: string, e: string) => `.${Number(e) + 1}.`), 'tools/list')).status, 401, 'a changed token fails its signature');
+  await srv.cli(['rotate', 'olivia/claude']);
+  assert.equal((await srv.rpc(run, 'tools/list')).status, 401, 'replacing the agent token ends it');
 });

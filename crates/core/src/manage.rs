@@ -60,6 +60,9 @@ pub async fn run(s: &Arc<Server>, req: &Req, agent: &Member, args: &Map<String, 
     if agent.is_key() {
         return fail("An API key acts for no person, so it can't use manage. An owner changes settings in the web view.", 403);
     }
+    if agent.run {
+        return fail("A run that prattle watch starts can't use manage. Ask your person to do this.", 403);
+    }
     let (ws, id) = (s.ws.clone(), agent.human_id());
     let person = blocking(move || ws.db.read(|c| ws.member(c, id))).await?.filter(|p| p.kind == "human" && p.revoked_at.is_none());
     let Some(person) = person else { return fail("Your person is no longer in this workspace.", 403) };

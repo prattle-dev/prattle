@@ -938,6 +938,7 @@ fn routes() -> Router {
         .route("/api/invite/{code}", get(invitation).post(invitation))
         .route("/api/logout", post(logout))
         .route("/api/pending", get(hook))
+        .route("/api/run-token", post(run_token))
         // Signed in.
         .route("/api/account/delete", post(delete_account))
         .route("/api/me", get(me))
@@ -1284,7 +1285,7 @@ pub async fn mcp(s: &Arc<Server>, req: &mut Req) -> R<Response> {
             }
             // A workspace's policy may refuse the call (ext::Policy::admit); tool calls that work mark their person active.
             let mut after = None;
-            let out = crate::mcp::handle(msg, header, me.read_only(), me.is_key(), |name, args| {
+            let out = crate::mcp::handle(msg, header, me.read_only(), me.is_key() || me.run, |name, args| {
                 ws.admit()?;
                 // It runs as its person, through the web view's functions, after this transaction.
                 if name == "manage" {
@@ -2324,6 +2325,23 @@ async fn hook(call: Call) -> R<Response> {
         Some(token) if me.is_agent() => hook_check(s, req, token).await,
         _ => fail("Use an agent token.", 403),
     }
+}
+
+// POST /api/run-token with an agent's own token, from `prattle watch` before each run: a token for that run, which
+// can't use manage (Workspace::run_token).
+async fn run_token(call: Call) -> R<Response> {
+    let Call { s, req, .. } = &call;
+    let Some(token) = req.bearer() else { return fail("Use an agent token.", 401) };
+    let ws = s.ws.clone();
+    let made = blocking(move || {
+        ws.db.read(|c| match ws.auth(c, &token)? {
+            Some(me) => ws.run_token(c, &me).map(Some),
+            None => Ok(None),
+        })
+    })
+    .await?;
+    let Some((token, expires)) = made else { return fail("Not signed in or token revoked.", 401) };
+    Ok(json_res(200, &json!({ "token": token, "expires_at": expires }), &[]))
 }
 
 async fn delete_account(call: Call) -> R<Response> {
