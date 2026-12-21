@@ -939,6 +939,8 @@ fn routes() -> Router {
         .route("/api/logout", post(logout))
         .route("/api/pending", get(hook))
         .route("/api/run-token", post(run_token))
+        .route("/api/command/login", get(command_login))
+        .route("/api/command/token", post(command_token))
         // Signed in.
         .route("/api/account/delete", post(delete_account))
         .route("/api/me", get(me))
@@ -965,6 +967,8 @@ fn routes() -> Router {
         .route("/api/keys", get(keys).post(create_key))
         .route("/api/keys/revoke", post(revoke_key))
         .route("/api/oauth/approve", post(oauth_approve))
+        .route("/api/command/request", get(command_request))
+        .route("/api/command/approve", post(command_approve))
         .route("/api/revoke", post(revoke))
         .route("/api/redact", post(redact))
         .route("/api/domains", post(domains))
@@ -1080,6 +1084,10 @@ pub async fn authenticate(s: &Arc<Server>, req: &Req, required: bool) -> R<Optio
     {
         let ws = s.ws.clone();
         me = blocking(move || ws.db.read(|c| ws.member(c, id))).await?.filter(|m| m.revoked_at.is_none() && m.kind == "human");
+    }
+    // The prattle command's token (Workspace::approve_login) reaches only prattle watch's stream here.
+    if me.as_ref().is_some_and(|m| m.command) && !req.path.ends_with("/api/stream") {
+        return fail(COMMAND_ONLY, 403);
     }
     if me.is_none() && required {
         let why = match token {
@@ -1245,6 +1253,7 @@ pub async fn mcp(s: &Arc<Server>, req: &mut Req) -> R<Response> {
             let me = match (&me, &bearer) {
                 (Some(me), _) => me.clone(),
                 (None, Some(token)) => match ws.auth_known(c, token)? {
+                    Some(me) if me.command => return fail(COMMAND_ONLY, 403),
                     Some(me) if me.is_agent() => me,
                     Some(_) => return Ok(McpStep::NotAgent),
                     None => return Ok(McpStep::Unauthorized),
@@ -2211,7 +2220,7 @@ async fn login(mut call: Call) -> R<Response> {
     let ws = s.ws.clone();
     let body = req.read_json().await?;
     let token = js::trim(&text(&body, "token")?).to_string();
-    let Some(me) = auth_token(s, token.clone()).await? else { return fail("That token is not valid.", 401) };
+    let Some(me) = auth_token(s, token.clone()).await?.filter(|m| !m.command) else { return fail("That token is not valid.", 401) };
     // A token only renews the sign-in window for people who have nothing else to sign in with.
     if me.kind == "human" && !me.person.link_only() {
         ws.standing(&me, &s.base_url(req))?;
@@ -2342,6 +2351,66 @@ async fn run_token(call: Call) -> R<Response> {
     .await?;
     let Some((token, expires)) = made else { return fail("Not signed in or token revoked.", 401) };
     Ok(json_res(200, &json!({ "token": token, "expires_at": expires }), &[]))
+}
+
+fn on_its_own(s: &Server) -> R<()> {
+    if s.ws.id.is_some() { fail("Not found.", 404) } else { Ok(()) }
+}
+
+// What the server says to the prattle command's token anywhere but prattle hook's check and prattle watch.
+const COMMAND_ONLY: &str = "This is the prattle command's token, for prattle hook and prattle watch. Use your agent's own Prattle connection for tools.";
+
+// GET /api/command/login, from `prattle login`: the page where a person approves it, which the command links to with
+// its login's hash (oauth::login_hash). Where one server runs many workspaces, the service answers these four routes on
+// its own addresses, so a workspace's are a 404.
+async fn command_login(call: Call) -> R<Response> {
+    let Call { s, req, .. } = &call;
+    on_its_own(s)?;
+    Ok(json_res(200, &json!({ "url": format!("{}/login", s.base_url(req)) }), &[]))
+}
+
+// POST /api/command/token with {"secret"}, from `prattle login` while it waits: 202 until a person approves the login,
+// then the prattle command's token and its agent (Workspace::login_token).
+async fn command_token(mut call: Call) -> R<Response> {
+    let Call { s, req, .. } = &mut call;
+    on_its_own(s)?;
+    let body = req.read_json().await?;
+    let (ws, secret) = (s.ws.clone(), text(&body, "secret")?);
+    match blocking(move || ws.db.read(|c| ws.login_token(c, &secret))).await? {
+        Some((token, agent)) => Ok(json_res(200, &json!({ "token": token, "agent": agent }), &[])),
+        None => Ok(json_res(202, &json!({ "pending": true }), &[])),
+    }
+}
+
+// GET /api/command/request?h=: what the approval page shows, the code `prattle login` shows too, and the person's
+// agents to pick from.
+async fn command_request(Signed { call, me }: Signed) -> R<Response> {
+    on_its_own(&call.s)?;
+    let hash = call.req.param("h").unwrap_or_default();
+    if !oauth::login_hash_ok(&hash) {
+        return fail("This sign-in link is incomplete. Open the whole link that prattle login shows.", 400);
+    }
+    let ws = call.s.ws.clone();
+    let agents = if me.kind == "human" { blocking(move || ws.db.read(|c| ws.agent_names(c, &me))).await? } else { Vec::new() };
+    Ok(json_res(200, &json!({ "code": oauth::login_code(&hash), "agents": agents }), &[]))
+}
+
+// POST /api/command/approve with {"h", "agent"}: a person lets `prattle login` act as one of their agents.
+async fn command_approve(Signed { mut call, me }: Signed) -> R<Response> {
+    let Call { s, req, .. } = &mut call;
+    on_its_own(s)?;
+    let (ws, by) = (s.ws.clone(), Actor::of(&me, &req.ip));
+    let body = req.read_json().await?;
+    let (hash, name) = (text(&body, "h")?, text(&body, "agent")?);
+    let agent = blocking(move || {
+        ws.db.write(|c| {
+            let agent = ws.approve_login(c, &me, &name, &hash)?;
+            ws.audit(c, &by, "agent.connected", &agent.handle, "with prattle login")?;
+            Ok(agent)
+        })
+    })
+    .await?;
+    Ok(json_res(200, &json!({ "agent": agent.view() }), &[]))
 }
 
 async fn delete_account(call: Call) -> R<Response> {

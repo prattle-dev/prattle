@@ -355,6 +355,9 @@ pub struct Member {
     pub guided_at: Option<i64>,
     // Signed in with a run token, which `prattle watch` gives a run it starts (Workspace::run_token): no manage.
     pub run: bool,
+    // Signed in with the prattle command's token (`prattle login`, Workspace::command_token): only the hook's check,
+    // watch's stream and run tokens accept it.
+    pub command: bool,
 }
 
 impl Member {
@@ -407,6 +410,18 @@ pub const MEMBER: &str = concat!(
 );
 // The token ($1, hashed) of a member that isn't revoked, whose person wasn't removed, and that hasn't expired by $2.
 const LIVE_TOKEN: &str = " WHERE m.token_hash = $1 AND m.revoked_at IS NULL AND p.revoked_at IS NULL AND (m.token_expires_at IS NULL OR m.token_expires_at > $2)";
+// The prattle command's token ($1, hashed) of an agent that isn't revoked and whose person wasn't removed. It doesn't
+// expire with token_expires_at, which is the agent's OAuth token's.
+const LIVE_COMMAND: &str = " WHERE m.command_token_hash = $1 AND m.revoked_at IS NULL AND p.revoked_at IS NULL";
+
+// How auth looks a token up (Workspace::token_key): the stored hash, whether it's in command_token_hash, and whether
+// the token is a run token or the prattle command's own.
+struct Key {
+    hash: String,
+    in_command: bool,
+    run: bool,
+    command: bool,
+}
 // Whether someone holds the handle $1: a live member, or a removed person until they're de-identified, so
 // nobody new gets what's addressed to them. A person who left on their own, or whom an owner added back, can
 // take theirs again; someone who had only a sign-in link can't show they're the same person, so it stays
@@ -432,6 +447,7 @@ pub fn member_row(r: &Row) -> R<Member> {
         access: r.get(16)?,
         guided_at: r.get(17)?,
         run: false,
+        command: false,
     })
 }
 
@@ -1310,8 +1326,13 @@ impl Workspace {
         if !token.starts_with("prattle_") {
             return Ok(None);
         }
-        let (hash, run) = self.token_hash(c, token)?;
-        Ok(c.opt(&format!("{MEMBER}{LIVE_TOKEN}"), params![hash, js::now_ms()], member_row)?.map(|m| Member { run, ..m }))
+        let k = self.token_key(c, token)?;
+        let found = if k.in_command {
+            c.opt(&format!("{MEMBER}{LIVE_COMMAND}"), params![k.hash], member_row)?
+        } else {
+            c.opt(&format!("{MEMBER}{LIVE_TOKEN}"), params![k.hash, js::now_ms()], member_row)?
+        };
+        Ok(found.map(|m| Member { run: k.run, command: k.command, ..m }))
     }
 
     // As auth, remembering whether the token signed in, for token_person.
@@ -1323,13 +1344,14 @@ impl Workspace {
 
     // A run token for agent `me`: what `prattle watch` gives each run it starts, so the run never holds the agent's
     // own token, and can't use manage with this one. prattle_[<id>_]run.<agent>.<expires>.<signature>, signed with the
-    // workspace's secret over the agent's current token, so it lasts a day at most, and ends sooner if that token is
-    // revoked or replaced.
+    // workspace's secret over the token it was asked for with (the agent's own, or the prattle command's), so it lasts
+    // a day at most, and ends sooner if that token is revoked or replaced.
     pub fn run_token(&self, c: &Conn, me: &Member) -> R<(String, i64)> {
         if !me.is_agent() || me.is_key() || me.run {
             return fail("Only an agent's own token gets a run token.", 403);
         }
-        let hash: Option<String> = c.opt("SELECT token_hash FROM members WHERE id = $1", params![me.id], |r| r.get(0))?.flatten();
+        let column = if me.command { "command_token_hash" } else { "token_hash" };
+        let hash: Option<String> = c.opt(&format!("SELECT {column} FROM members WHERE id = $1"), params![me.id], |r| r.get(0))?.flatten();
         let Some(hash) = hash else { return fail("This agent has no token.", 403) };
         let expires = js::now_ms() + DAY;
         let prefix = self.id.as_ref().map_or_else(|| format!("{TOKEN_PREFIX}_"), |id| format!("{TOKEN_PREFIX}_{id}_"));
@@ -1340,25 +1362,31 @@ impl Workspace {
         b64url(&hmac_sha256(self.secret.as_bytes(), format!("run.{agent}.{expires}.{hash}").as_bytes()))
     }
 
-    // The stored hash auth looks a token up by: for a run token whose signature holds and that hasn't expired, its
-    // agent's current token's, and true; for any other, the token's own.
-    fn token_hash(&self, c: &Conn, token: &str) -> R<(String, bool)> {
-        let own = || Ok((sha256_hex(token), false));
+    // How auth looks a token up: for a run token whose signature holds and that hasn't expired, by the stored hash of
+    // the token it was made from; for any other, by its own hash, in command_token_hash for the prattle command's.
+    fn token_key(&self, c: &Conn, token: &str) -> R<Key> {
         let rest = token.strip_prefix("prattle_").unwrap_or_default();
         let rest = match &self.id {
             Some(id) => rest.strip_prefix(id.as_str()).and_then(|r| r.strip_prefix('_')).unwrap_or_default(),
             None => rest,
         };
-        let Some([agent, expires, signature]) = rest.strip_prefix("run.").map(|r| r.splitn(3, '.').collect::<Vec<_>>()).and_then(|p| <[&str; 3]>::try_from(p).ok()) else { return own() };
-        let (Ok(agent), Ok(expires)) = (agent.parse::<i64>(), expires.parse::<i64>()) else { return own() };
+        let command = rest.starts_with("cmd.");
+        let own = Key { hash: sha256_hex(token), in_command: command, run: false, command };
+        let Some([agent, expires, signature]) = rest.strip_prefix("run.").map(|r| r.splitn(3, '.').collect::<Vec<_>>()).and_then(|p| <[&str; 3]>::try_from(p).ok()) else { return Ok(own) };
+        let (Ok(agent), Ok(expires)) = (agent.parse::<i64>(), expires.parse::<i64>()) else { return Ok(own) };
         if expires <= js::now_ms() {
-            return own();
+            return Ok(own);
         }
-        let hash: Option<String> = c.opt("SELECT token_hash FROM members WHERE id = $1 AND kind = 'agent' AND owner_id IS NOT NULL", params![agent], |r| r.get(0))?.flatten();
-        match hash {
-            Some(h) if same_bytes(self.run_signature(agent, expires, &h).as_bytes(), signature.as_bytes()) => Ok((h, true)),
-            _ => own(),
-        }
+        let sql = "SELECT token_hash, command_token_hash FROM members WHERE id = $1 AND kind = 'agent' AND owner_id IS NOT NULL";
+        let Some([own_hash, command_hash]) = c.opt(sql, params![agent], |r| Ok([r.get::<Option<String>>(0)?, r.get::<Option<String>>(1)?]))? else { return Ok(own) };
+        let signed = |h: &Option<String>| h.as_ref().is_some_and(|h| same_bytes(self.run_signature(agent, expires, h).as_bytes(), signature.as_bytes()));
+        Ok(if signed(&own_hash) {
+            Key { hash: own_hash.unwrap_or_default(), in_command: false, run: true, command: false }
+        } else if signed(&command_hash) {
+            Key { hash: command_hash.unwrap_or_default(), in_command: true, run: true, command: false }
+        } else {
+            own
+        })
     }
 
     // Remembers the person of a token that signed in, for token_person, or forgets a token that didn't.
@@ -1399,7 +1427,7 @@ impl Workspace {
       FROM members m LEFT JOIN members o ON o.id = m.owner_id CROSS JOIN LATERAL (SELECT CASE WHEN m.owner_id IS NULL THEN m.revoked_at ELSE o.revoked_at END AS revoked_at,
         CASE WHEN m.owner_id IS NULL THEN m.handle ELSE o.handle END AS handle, CASE WHEN m.owner_id IS NULL THEN m.email ELSE o.email END AS email,
         CASE WHEN m.owner_id IS NULL THEN m.github_id ELSE o.github_id END AS github_id, CASE WHEN m.owner_id IS NULL THEN m.google_sub ELSE o.google_sub END AS google_sub) p
-      WHERE m.token_hash = $1";
+      WHERE m.token_hash = $1 OR m.command_token_hash = $1";
         let row = c.opt(sql, params![sha256_hex(token)], |r| {
             Ok((r.get::<String>(0)?, r.get::<bool>(1)?, r.get::<bool>(2)?, r.get::<Option<i64>>(3)?, r.get::<String>(4)?, r.get::<bool>(5)?, r.get::<bool>(6)?))
         })?;

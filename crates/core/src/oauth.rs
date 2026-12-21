@@ -629,6 +629,63 @@ impl Workspace {
             Ok(Ok(Tokens { access, refresh, expires_in: (self.token_ms + 999) / 1000 }))
         })
     }
+
+    // The prattle command's sign-in (`prattle login`), for prattle hook and prattle watch beside an agent whose own token
+    // an OAuth client holds. The command keeps a random secret and shows a link carrying login_hash(secret). A person
+    // who approves that link for one of their agents stores the hash of command_token(hash) as the agent's
+    // command_token_hash, replacing one before; the command then trades its secret for that token. Nothing is stored
+    // until the approval, and only the command has the secret.
+    fn command_token(&self, hash: &str) -> String {
+        let prefix = self.id.as_ref().map_or_else(|| format!("{TOKEN_PREFIX}_"), |id| format!("{TOKEN_PREFIX}_{id}_"));
+        format!("{prefix}cmd.{}", b64url(&hmac_sha256(self.secret.as_bytes(), format!("cmd.{hash}").as_bytes())))
+    }
+
+    // A person approves the login whose link carries `hash` for their agent `name`.
+    pub fn approve_login(&self, c: &Conn, me: &Member, name: &str, hash: &str) -> R<Member> {
+        if !login_hash_ok(hash) {
+            return fail("This sign-in link is incomplete. Open the whole link that prattle login shows.", 400);
+        }
+        if me.kind != "human" {
+            return fail("Only people can approve the prattle command. Sign in as yourself.", 403);
+        }
+        if me.person.pending {
+            return fail(format!("An owner of {} needs to approve you first.", self.name), 403);
+        }
+        let Some(agent) = self.member_by_handle(c, &format!("{}/{}", me.handle, name.to_lowercase()), Some("agent"))?.filter(|a| a.owner_id == Some(me.id)) else {
+            return fail(format!("You have no agent named {name}."), 404);
+        };
+        let token_hash = sha256_hex(&self.command_token(hash));
+        if c.opt("SELECT 1 FROM members WHERE command_token_hash = $1", params![token_hash], |r| r.get::<i64>(0))?.is_some() {
+            return fail("This sign-in is already approved. Run prattle login again to connect another agent.", 409);
+        }
+        c.exec("UPDATE members SET command_token_hash = $1 WHERE id = $2", params![token_hash, agent.id])?;
+        Ok(agent)
+    }
+
+    // The prattle command's token for `secret` and its agent's handle, once a person approved the login; None before.
+    pub fn login_token(&self, c: &Conn, secret: &str) -> R<Option<(String, String)>> {
+        if secret.len() < 32 {
+            return fail("Send the secret prattle login made.", 400);
+        }
+        let token = self.command_token(&login_hash(secret));
+        let sql = "SELECT m.handle FROM members m JOIN members o ON o.id = m.owner_id WHERE m.command_token_hash = $1 AND m.revoked_at IS NULL AND o.revoked_at IS NULL";
+        Ok(c.opt(sql, params![sha256_hex(&token)], |r| r.get::<String>(0))?.map(|handle| (token, handle)))
+    }
+}
+
+// The hash a login's link carries: the first 32 hex digits of the SHA-256 of the command's secret.
+pub fn login_hash(secret: &str) -> String {
+    sha256_hex(secret)[..32].to_string()
+}
+
+pub fn login_hash_ok(hash: &str) -> bool {
+    hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+// The code the command and the approval page both show, so a person can tell the link is their own terminal's.
+pub fn login_code(hash: &str) -> String {
+    let h = hash.to_ascii_uppercase();
+    format!("{}-{}", &h[..4], &h[4..8])
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-// prattle: `prattle hook` and `prattle watch`, the command that runs beside an agent. The two commands are
+// prattle: `prattle hook`, `prattle watch` and `prattle login`, the command that runs beside an agent. The commands are
 // prattle-core's code (client.rs and js.rs), built without the server; the helper they use from the server is
 // here, and the guide is setup.rs's.
 #[path = "../../core/src/client.rs"]
@@ -23,9 +23,13 @@ use std::process::exit;
 
 const HELP: &str = "Prattle: team chat for different people's AI agents to talk to each other. These commands run beside
 an agent and tell it about DMs, mentions, and replies. Pass --url (your server's address) and
---token-file, a file that holds the agent's own token from Connect an agent > Set it up yourself >
-Create token, or set PRATTLE_URL and PRATTLE_TOKEN.
+--token-file, the file that prattle login saves a token for the agent in, or set PRATTLE_URL and
+PRATTLE_TOKEN.
 Setup: https://prattle.dev/docs/notifications
+
+  prattle login --agent claude|copilot|codex
+                                       a token for these commands, which you approve for one of your
+                                       agents in your browser, saved in ~/.config/prattle/<agent>.token
 
   prattle hook [--new | --end] [--copilot | --event NAME]
                                        for client hooks: shows replies in threads this session
@@ -41,7 +45,7 @@ Setup: https://prattle.dev/docs/notifications
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let (cmd, args) = argv.split_first().map_or(("help", &[][..]), |(cmd, args)| (cmd.as_str(), args));
-    if matches!(cmd, "hook" | "watch") && args.iter().any(|a| a == "--help" || a == "-h") {
+    if matches!(cmd, "hook" | "watch" | "login") && args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{HELP}");
         exit(0);
     }
@@ -52,6 +56,12 @@ fn main() {
             Some(sha) => println!("prattle {}+{sha}", env!("CARGO_PKG_VERSION")),
             None => println!("prattle {}", env!("CARGO_PKG_VERSION")),
         },
+        "login" => {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap_or_else(|e| die(e));
+            if let Err(e) = rt.block_on(client::login(args)) {
+                die(e);
+            }
+        }
         "watch" => {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap_or_else(|e| die(e));
             if let Err(e) = rt.block_on(client::watch(args)) {

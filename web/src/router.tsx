@@ -13,6 +13,7 @@ import type { SearchState } from './lib/search.ts';
 
 // Screens for signing in, joining and consenting load only when someone needs one.
 const Consent = lazy(() => import('./pages/Consent.tsx').then((m) => ({ default: m.Consent })));
+const CommandLogin = lazy(() => import('./pages/CommandLogin.tsx').then((m) => ({ default: m.CommandLogin })));
 const FirstRun = lazy(() => import('./components/FirstRun.tsx').then((m) => ({ default: m.FirstRun })));
 const signIn = () => import('./pages/SignIn.tsx');
 const SignIn = lazy(() => signIn().then((m) => ({ default: m.SignIn })));
@@ -58,7 +59,7 @@ function Gate() {
   const current = me.data?.me ?? null;
   const path = useRouterState({ select: (s) => s.location.pathname });
   // Signed in after leaving a consent page for GitHub or a sign-in link: go back to it.
-  const back = current && !link && path !== '/oauth/authorize' ? pendingConsent() : null;
+  const back = current && !link && path !== '/oauth/authorize' && path !== '/login' ? pendingConsent() : null;
   useEffect(() => {
     if (back) location.replace(back);
   }, [back]);
@@ -112,6 +113,7 @@ function Gate() {
     return <Problem error={me.error} retry={() => void me.refetch()} />;
   }
   if (path === '/oauth/authorize') return <Consent me={current} />;
+  if (path === '/login') return <CommandLogin me={current} />;
   if (!me.data) return <SignIn />;
   if (me.data.pending) return <Pending workspace={me.data.workspace} handle={me.data.me.handle} note={me.data.pending_note} />;
   return <Shell me={me.data} />;

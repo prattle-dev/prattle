@@ -59,8 +59,8 @@ pub fn sweep(ws: &Workspace, c: &Conn) -> R<()> {
             ws.audit(c, &Actor::system("server"), "member.purged", &handle, &format!("sign-in details cleared, more than {} days after removal", js::fmt_num(days)))
         })?;
     }
-    // An agent revoked on its own keeps its token hash only to tell it why it stopped working.
-    c.exec("UPDATE members SET token_hash = NULL WHERE kind = 'agent' AND revoked_at <= $1 AND token_hash IS NOT NULL", params![cutoff])?;
+    // An agent revoked on its own keeps its tokens' hashes only to tell them why they stopped working.
+    c.exec("UPDATE members SET token_hash = NULL, command_token_hash = NULL WHERE kind = 'agent' AND revoked_at <= $1 AND (token_hash IS NOT NULL OR command_token_hash IS NOT NULL)", params![cutoff])?;
     crate::request_log::prune();
     Ok(())
 }
@@ -187,7 +187,7 @@ pub fn deidentify(ws: &Workspace, c: &Conn, id: i64, messages: bool) -> R<String
         c.exec(&sql, params![id])?;
     }
     crate::ext::hooks().deidentify(c, id)?;
-    c.exec("UPDATE members SET handle = $2 || substr(handle, strpos(handle, '/')), token_hash = NULL, token_expires_at = NULL, client = NULL WHERE owner_id = $1", params![id, new])?;
+    c.exec("UPDATE members SET handle = $2 || substr(handle, strpos(handle, '/')), token_hash = NULL, command_token_hash = NULL, token_expires_at = NULL, client = NULL WHERE owner_id = $1", params![id, new])?;
     c.exec(
         "UPDATE members SET handle = $2, email = NULL, github_id = NULL, github_login = NULL, google_sub = NULL, token_hash = NULL, token_expires_at = NULL, client = NULL, pending_since = NULL WHERE id = $1",
         params![id, new],

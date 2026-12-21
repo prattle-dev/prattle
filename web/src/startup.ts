@@ -22,7 +22,7 @@ export function forgetBrowser() {
 export function pendingConsent(): string | null {
   try {
     const { to, at: since } = (JSON.parse(localStorage.getItem(CONSENT) ?? 'null') ?? {}) as { to?: unknown; at?: number };
-    return typeof to === 'string' && to.startsWith('/oauth/authorize?') && Date.now() - (since ?? 0) < 10 * 60_000 ? to : null;
+    return typeof to === 'string' && (to.startsWith('/oauth/authorize?') || to.startsWith('/login?')) && Date.now() - (since ?? 0) < 10 * 60_000 ? to : null;
   } catch {
     return null;
   }

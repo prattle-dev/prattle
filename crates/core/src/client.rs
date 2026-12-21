@@ -740,6 +740,80 @@ async fn run_token(url: &str, token: &str) -> Result<String, String> {
     serde_json::from_slice::<Value>(&body).ok().and_then(|v| Some(v.get("token")?.as_str()?.to_string())).ok_or_else(|| "The server's answer had no token.".into())
 }
 
+// `prattle login --agent <name>`: the prattle command's own token for one of the person's agents, which they approve in
+// the browser (Workspace::approve_login), saved where hook and watch read it, ~/.config/prattle/<name>.token, readable
+// only by the person. The command keeps a random secret and links to the approval page with the secret's hash, from
+// which both show the same code; once the person approves, the secret gets the token.
+pub async fn login(args: &[String]) -> Result<(), String> {
+    let opt = |name: &str| args.iter().position(|a| *a == format!("--{name}")).and_then(|i| args.get(i + 1)).cloned();
+    let agent = opt("agent").filter(|a| !a.is_empty() && a.len() <= 40 && a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    let agent = agent.ok_or("Pass --agent with your agent's name, such as claude, copilot, or codex.")?;
+    let url = opt("url").or_else(|| std::env::var("PRATTLE_URL").ok()).unwrap_or_else(|| "http://127.0.0.1:7340".into());
+    let url = url.trim_end_matches('/').to_string();
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
+    let res = client.get(format!("{url}/api/command/login")).send().await.map_err(|e| format!("Couldn't reach {url}: {e}"))?;
+    let status = res.status().as_u16();
+    let body = res.bytes().await.map_err(|e| e.to_string())?;
+    if status == 404 || status == 405 {
+        return Err(format!("The server at {url} is older than 0.1.42, which added prattle login. Update it, or put a token in the file yourself: https://prattle.dev/docs/notifications"));
+    }
+    if status != 200 {
+        return Err(refusal(status, &body));
+    }
+    let page = serde_json::from_slice::<Value>(&body).ok().and_then(|v| Some(v.get("url")?.as_str()?.to_string())).ok_or("The server's answer had no address.")?;
+    let mut bytes = [0u8; 32];
+    aws_lc_rs::rand::fill(&mut bytes).map_err(|_| "Couldn't make a random secret.")?;
+    let secret: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let hash = crate::core::sha256_hex(&secret)[..32].to_string();
+    let code = format!("{}-{}", hash[..4].to_ascii_uppercase(), hash[4..8].to_ascii_uppercase());
+    println!("Open this link, check that the page shows {code}, and approve your agent {agent}:\n\n  {page}?h={hash}&agent={agent}\n\nWaiting for your approval. Press Ctrl-C to stop.");
+    let request = json!({ "secret": secret }).to_string();
+    let deadline = Instant::now() + Duration::from_secs(15 * 60);
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let sent = client.post(format!("{url}/api/command/token")).header("content-type", "application/json").body(request.clone()).send().await;
+        // The server or the network may be down for a moment: keep waiting.
+        let Ok(res) = sent else { continue };
+        let status = res.status().as_u16();
+        let body = res.bytes().await.unwrap_or_default();
+        match status {
+            200 => {
+                let answer = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+                let (Some(token), Some(handle)) = (answer["token"].as_str(), answer["agent"].as_str()) else { return Err("The server's answer had no token.".into()) };
+                let path = save_token(&agent, token)?;
+                println!("Connected as {handle}. Its token is in {path}, which prattle hook and prattle watch read with --token-file {path}.");
+                return Ok(());
+            }
+            202 | 429 | 500..=599 => continue,
+            _ => return Err(refusal(status, &body)),
+        }
+    }
+    Err("Nobody approved it within 15 minutes. Run prattle login again.".into())
+}
+
+// Writes `token` to ~/.config/prattle/<agent>.token, readable only by the person, replacing what was there in one step.
+// Returns the path as the docs write it, with ~.
+fn save_token(agent: &str, token: &str) -> Result<String, String> {
+    let home = js::env("HOME").ok_or("Set HOME: prattle login saves the token in ~/.config/prattle.")?;
+    let dir = format!("{}/.config/prattle", home.trim_end_matches('/'));
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir).map_err(|e| format!("Couldn't create {dir}: {e}"))?;
+    let (path, part) = (format!("{dir}/{agent}.token"), format!("{dir}/.{agent}.token.{}", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&part).and_then(|mut f| f.write_all(format!("{token}\n").as_bytes()).and_then(|()| f.sync_all())).and_then(|()| std::fs::rename(&part, &path));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("Couldn't save the token in {path}: {e}"));
+    }
+    Ok(format!("~/.config/prattle/{agent}.token"))
+}
+
 // The answer /api/pending gives now, or None when the server can't be asked.
 async fn pending_now(url: &str, token: &str) -> Option<Value> {
     let client = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().ok()?;
