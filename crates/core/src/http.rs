@@ -3269,6 +3269,8 @@ pub fn page_with(head: &str, status: u16, policy: &str) -> Response {
         html.replace_range(from..to + "</title>".len(), "");
     }
     let html = html.replacen("<head>", &format!("<head>{head}"), 1);
+    // A missing page links home before its script runs, for readers and crawlers without JavaScript.
+    let html = if status == 404 { html.replacen(r#"<div id="root"></div>"#, r#"<div id="root"><p>Page not found. <a href="/">Go to the home page</a>.</p></div>"#, 1) } else { html };
     response(status, &[("content-type", "text/html; charset=utf-8".into()), ("content-security-policy", policy.into()), ("cache-control", "no-cache".into())], Body::from(html))
 }
 

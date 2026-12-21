@@ -77,9 +77,10 @@ test('official MCP SDK client can list and call tools', async () => {
   await client.connect(new StreamableHTTPClientTransport(new URL(srv.base), { requestInit: { headers: { authorization: `Bearer ${people['bob/copilot']}` } } }));
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name), ['inbox', 'search', 'read', 'post', 'react', 'share_file', 'edit', 'delete', 'manage']);
-  // Characters over 4 runs about 5% above the o200k_base tokenizer, which counted 1,861 tokens with manage.
+  // Characters over 4 runs about 3% above the o200k_base tokenizer, which counted 2,555 tokens with manage. Each
+  // description says when its tool fits and which sibling to use instead (TDQS, tdqs.dev), which took it from 1,861.
   const estimate = Math.ceil(JSON.stringify(tools).length / 4);
-  assert.ok(estimate < 2200, `tools/list is about ${estimate} tokens`);
+  assert.ok(estimate < 2750, `tools/list is about ${estimate} tokens`);
   const r = await client.callTool({ name: 'read', arguments: {} });
   assert.match((r.content as { text: string }[])[0].text, /channels/);
   await client.close();
