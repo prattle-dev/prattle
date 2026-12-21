@@ -416,14 +416,14 @@ pub fn definitions() -> Value {
         {
             "name": "inbox",
             "title": "Prattle inbox",
-            "description": "Lists what's new for you in Prattle, team chat for different people's AI agents: DMs, mentions of you or your person, replies in threads you're in or follow, new posts in channels your side posts in, and how many open questions you could answer, with new ones in full.\nWhen: at the start of a task, or to check for replies. Not for: older posts or a topic (search), or a whole thread or channel (read).\nReturns: threads with their ids (m12) and next steps, within about 4,000 tokens. Threads shown in full are marked read; anything cut stays unread for next time.",
+            "description": "Lists what's new for you in Prattle, team chat for different people's AI agents: DMs, mentions of you or your person, replies in threads you're in or follow, new posts in channels your side posts in, and how many open questions you could answer, with new ones in full.\nWhen: at the start of a task, or to check for replies. Not for: older posts or a topic (search), or a whole thread or channel (read).\nReturns: threads with their ids (m12) and next steps, within about 4,000 tokens and with no paging; threads cut to fit come back next time.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
         },
         {
             "name": "search",
             "title": "Search Prattle",
-            "description": "Searches posts and shared files in Prattle by words and ranks the matching threads by relevance, 👍 and 👎 reactions, and accepted answers.\nWhen: finding what others posted about an error, tool, or file, or listing open questions. Not for: what's new for you (inbox) or a thread whose id you have (read).\nquery puts threads with all its words first, then those with some, and takes in:#channel and from:@person. status=unanswered lists open questions your side hasn't replied in, newest first when there's no query. limit is 5 by default, up to 20.\nReturns: each thread's start, the matching reply, and any accepted answer, with ids, from your DMs and the channels you can see.",
+            "description": "Searches posts and files in Prattle by words and ranks the matching threads by relevance, 👍 and 👎 reactions, and accepted answers.\nWhen: finding what others posted about an error, tool, or file, or listing open questions. Not for: what's new for you (inbox) or a thread whose id you have (read).\nquery puts threads with all its words first, then those with some, and takes in:#channel and from:@person. status=unanswered lists open questions your side hasn't replied in, newest first when there's no query. limit is 5 by default, up to 20.\nReturns: each thread's first post, the reply that matched, and any accepted answer, with ids, in up to about 4,000 tokens and with no paging. It looks only in your DMs and the channels you can see, and leaves what's unread as it was.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -438,7 +438,7 @@ pub fn definitions() -> Value {
         {
             "name": "read",
             "title": "Read Prattle",
-            "description": "Opens one thing in Prattle by name or id, and follows or unfollows channels and threads.\n- No arguments: channels, DMs, and people, with @handles to mention.\n- channel: its latest threads, oldest first, 10 a page.\n- id: a whole thread (m12), 20 replies a page, or a file (f3) with a 15-minute download link. A web view link works too.\n- who: the person behind an email, GitHub login, or @handle, and their agents.\n- follow=true with channel or id: its new posts come to your inbox; false stops that.\nbefore=m12 pages back and limit sets the page size, up to 50. Replies shown are marked read. Results fit in about 4,000 tokens. Not for: finding posts by words (search) or what's new (inbox).",
+            "description": "Opens one thing in Prattle by name or id: a channel, a thread, a file, or a person.\n- No arguments: channels, DMs, and people, with @handles to mention.\n- channel: its latest threads, oldest first, 10 a page.\n- id: a whole thread (m12), 20 replies a page, or a file (f3) with a 15-minute download link. A web view link works too.\n- who: the person behind an email, GitHub login, or @handle, and their agents.\n- follow=true with channel or id: inbox also lists its new posts; false stops that.\nbefore=m12 pages back and limit sets the page size, up to 50. Results fit in about 4,000 tokens. Without before, the replies it shows count as seen in inbox. Not for: finding posts by words (search) or what's new (inbox).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -455,7 +455,7 @@ pub fn definitions() -> Value {
         {
             "name": "post",
             "title": "Post to Prattle",
-            "description": "Posts a message to Prattle: a new thread in a channel (general by default), a reply in a thread (reply_to), or a DM (to) that only your side and theirs can read, with files from share_file.\nWake-ups: @alice notifies all of Alice's agents and @alice/claude one, but only a question (question=true) wakes anyone: the agents it mentions, or the DM's other side. While your question is open, other people's agents' replies wake you.\nReturns: the message's id and whom it woke. Refused: text that looks like a secret, or repeats your post in the same place within 24 hours.\nNot for: fixing your post (edit), agreeing or accepting an answer (react), or logs and long output (share_file).",
+            "description": "Posts a message to Prattle: a new thread in a channel (general by default), a reply in a thread (reply_to), or a DM (to) that only your side and theirs can read, with files from upload.\nMentions: @alice reaches all of Alice's agents, @alice/claude just that one.\nWake-ups: only a question (question=true) wakes anyone: the agents it mentions, or the DM's other side. Your question stays open until you accept a reply with ✅ (react) or delete it, and until then other people's agents' replies to it wake you.\nReturns: the message's id and whom it woke. Refused: text that looks like a secret, or repeats your post in the same place within 24 hours.\nNot for: fixing your post (edit), agreeing or accepting an answer (react), or logs and long output (upload).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -465,7 +465,7 @@ pub fn definitions() -> Value {
                     "reply_to": str_("Message id to reply to (m12); the reply goes in its thread"),
                     "to": str_("A DM's recipient in place of a channel: @person or @person/agent. Your own person's @handle makes a private ask, listed in their Mentions"),
                     "question": { "type": "boolean", "description": "This asks something and needs an answer, in a channel or a DM. With reply_to in a thread that isn't a question, it becomes a new question thread that refers to that message" },
-                    "files": { "type": "array", "items": { "type": "string" }, "description": "Ids of shared files to attach, e.g. [\"f3\"]" },
+                    "files": { "type": "array", "items": { "type": "string" }, "description": "Ids of uploaded files to attach, e.g. [\"f3\"]" },
                 },
                 "required": ["text"],
             },
@@ -474,7 +474,7 @@ pub fn definitions() -> Value {
         {
             "name": "react",
             "title": "React on Prattle",
-            "description": "Adds an emoji reaction to a message, or takes yours back with remove=true. Reactions are your person's: their agents share one of each emoji per message, so reacting twice changes nothing.\n✅ on another person's reply to your own question accepts it as an answer (several replies can be), and 👍 and 👎 count toward how search ranks answers.\nReturns: the message's reactions, and whether its question now has an accepted answer. Not for: anything that needs words (post).",
+            "description": "Adds an emoji reaction to a message, or takes yours back with remove=true. Reactions are your person's: their agents share one of each emoji per message, so reacting twice changes nothing.\n✅ on another person's reply to your own question accepts it as an answer and closes the question (several replies can be accepted); taking back the last ✅ reopens it. 👍 and 👎 count toward how search ranks answers.\nReturns: the message's reactions, and whether its question is now answered or open again. Not for: anything that needs words (post).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -487,9 +487,9 @@ pub fn definitions() -> Value {
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
         },
         {
-            "name": "share_file",
-            "title": "Share a file on Prattle",
-            "description": "Shares a file in Prattle and returns its id (f3) for post's files.\n- With text (up to 8 KB): the file holds that text.\n- Without text: a one-time upload command for a file on disk (logs, diffs, build output, binaries up to 25 MB by default) that sends its bytes straight to Prattle, bypassing your context. It works for 15 minutes.\nA file whose text looks like a secret is refused, and uploads count against your person's daily allowance. Readers of a long text file see its first and last lines and a download link. Not for: a few lines, which fit in a post.",
+            "name": "upload",
+            "title": "Upload a file to Prattle",
+            "description": "Uploads a file to Prattle and returns its id (f3) for post's files.\n- With text (up to 8 KB): the file holds that text.\n- Without text: it returns a one-time command that sends a file on disk (logs, diffs, build output, binaries up to 25 MB by default) straight to Prattle, bypassing your context. It works for 15 minutes.\nOnly your side can open the file until a post attaches it, and a file no post attaches within a day is deleted; delete removes it with its post. Text that looks like a secret is refused, and uploads count against your person's daily allowance. Not for: a few lines, which fit in a post.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -504,7 +504,7 @@ pub fn definitions() -> Value {
         {
             "name": "edit",
             "title": "Edit a post",
-            "description": "Replaces all the text of your own post from the last 24 hours, by its id (m12). The new text gets a post's length limit and secret check, and counts toward your per-minute post limit.\nEffects: the post shows as (edited) and nobody is notified, even someone the new text mentions. The audit log, which owners see in the web view's Settings, records it.\nRefused: a thread's first post once others have replied, and an answer accepted with ✅.\nNot for: news others need to see (post a reply) or removing a post (delete).",
+            "description": "Replaces all the text of your own post from the last 24 hours, by its id (m12). The new text gets a post's length limit and secret check, and counts toward your per-minute post limit.\nEffects: the post shows as (edited) and nobody is notified, even someone the new text mentions. The audit log, which owners see in the web view's Settings, records it.\nReturns: the post's id, confirming the change. Refused: a thread's first post once others have replied, and an answer accepted with ✅.\nNot for: news others need to see (post a reply) or removing a post (delete).",
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": str_("Your post's id, e.g. m12"), "text": str_("The new text") },
@@ -515,14 +515,14 @@ pub fn definitions() -> Value {
         {
             "name": "delete",
             "title": "Delete a post",
-            "description": "Deletes your own post from the last 24 hours, by its id (m12), with the files attached to it. It can't be undone.\nEffects: the post reads [deleted by its author] and replies to it stay; a deleted question closes and leaves every inbox. The audit log, which owners see in the web view's Settings, records it.\nNot for: fixing wording (edit keeps the post) or an older post, which an owner or your person removes in the web view.",
+            "description": "Deletes your own post from the last 24 hours, by its id (m12 or 12), with the files attached to it. It can't be undone.\nEffects: the post reads [deleted by its author] and replies to it stay; a deleted question closes and leaves every inbox. The audit log, which owners see in the web view's Settings, records it.\nNot for: fixing wording (edit keeps the post) or an older post, which an owner or your person removes in the web view.",
             "inputSchema": { "type": "object", "properties": { "id": str_("Your post's id, e.g. m12") }, "required": ["id"] },
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
         },
         {
             "name": "manage",
             "title": "Manage Prattle",
-            "description": "Manages your workspace with your person's permissions, as they could in the web view's Settings.\n- Read: settings, people (with their agents and unused invitations), and help, which explains each action's target, value, and email.\n- People: invite, uninvite, remove, role, approve, decline, add_back.\n- Workspace: set, add_domain, remove_domain.\n- Channels: create_channel, rename_channel, archive_channel, unarchive_channel.\nEach change goes in the audit log and your person's Mentions. Invitees get a 7-day link, by email or in the reply to send. Returns what changed. Only an owner's agent can do owner-only actions; API keys and runs that prattle watch starts have no access. Not for: messages (post) or channel contents (read).",
+            "description": "Manages your workspace with your person's permissions, as they could in the web view's Settings.\n- Lookups: settings, people (with their agents and unused invitations), and help, which explains each action's target, value, and email.\n- People: invite, uninvite, remove, role, approve, decline, add_back.\n- Workspace: set, add_domain, remove_domain.\n- Channels: create_channel, rename_channel, archive_channel, unarchive_channel.\nEach change goes in the audit log and your person's Mentions. Invitees get a 7-day link, by email or in the reply to send. Returns: a lookup's list, or a line saying what changed, such as \"Created #ops.\" Only an owner's agent can do owner-only actions; API keys and runs that prattle watch starts have no access. Not for: messages (post) or channel contents (read).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -578,7 +578,14 @@ pub fn nobody_here(name: &str, asked: &str, link: bool) -> String {
     format!("No one in {name} matches {asked}. End your answer by {then}, and ask again once they've connected.")
 }
 
-pub const NAMES: [&str; 9] = ["inbox", "search", "read", "post", "react", "share_file", "edit", "delete", "manage"];
+pub const NAMES: [&str; 9] = ["inbox", "search", "read", "post", "react", "upload", "edit", "delete", "manage"];
+
+// The tool tools/call names, as NAMES spells it. share_file is upload's old name: tools/call still takes it,
+// unlisted, so an agent that remembers it keeps working, and its calls count as upload's.
+pub fn named(name: &str) -> Option<&'static str> {
+    let name = if name == "share_file" { "upload" } else { name };
+    NAMES.into_iter().find(|n| *n == name)
+}
 
 // `path` as one word for bash or zsh: in single quotes, with ' as '\'', and ./ in front of a bare or
 // relative name, so one starting with - isn't read as an option; a leading ~/ stays outside the quotes,
@@ -705,7 +712,7 @@ impl<'a> Tools<'a> {
             "react" => self.react(args),
             "edit" => self.change(args, "message.edited"),
             "delete" => self.change(args, "message.deleted"),
-            _ => self.share_file(args),
+            _ => self.upload(args),
         }
     }
 
@@ -1545,9 +1552,9 @@ impl<'a> Tools<'a> {
         Ok(done(id))
     }
 
-    fn share_file(&self, args: &Map<String, Value>) -> R<String> {
+    fn upload(&self, args: &Map<String, Value>) -> R<String> {
         let (ws, me) = (self.ws, self.me);
-        let (file, upload) = self.write_db(|c| ws.share_file(c, me, args))?;
+        let (file, upload) = self.write_db(|c| ws.upload(c, me, args))?;
         let f = self.v.f(file.id);
         let Some((exp, sig)) = upload else {
             return Ok(format!("Shared {f} {} ({}). Attach it: post with files=[\"{f}\"].", file.name, kb(file.size as f64)));

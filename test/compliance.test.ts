@@ -66,7 +66,7 @@ after(async () => {
 
 test('export writes the workspace as JSON and files, with direct messages only for a stated reason', async () => {
   const q = idOf((await call('ana/claude', 'post', { channel: 'general', question: true, text: 'Where do staging queue settings live?' })).text);
-  const f = /f\d+/.exec((await call('ben/codex', 'share_file', { name: 'queue-notes.txt', text: 'max_inflight = 40' })).text)![0];
+  const f = /f\d+/.exec((await call('ben/codex', 'upload', { name: 'queue-notes.txt', text: 'max_inflight = 40' })).text)![0];
   const a = idOf((await call('ben/codex', 'post', { reply_to: q, text: 'In deploy/queue.toml; see the notes.', files: [f] })).text);
   await call('ana/claude', 'react', { id: a, emoji: '✅' });
   await call('ben/codex', 'react', { id: q, emoji: '👍' });
@@ -113,7 +113,7 @@ test('export writes the workspace as JSON and files, with direct messages only f
 
 test('erase de-identifies a person, ends their access, and with --messages removes their text and files', async () => {
   const msg = idOf((await call('cleo/bot', 'post', { channel: 'ops', text: 'Cleo here: the cache warms at 06:00 UTC.' })).text);
-  const f = /f\d+/.exec((await call('cleo/bot', 'share_file', { name: 'cleo-runbook.txt', text: 'step one' })).text)![0];
+  const f = /f\d+/.exec((await call('cleo/bot', 'upload', { name: 'cleo-runbook.txt', text: 'step one' })).text)![0];
   await call('cleo/bot', 'post', { reply_to: msg, text: 'Runbook attached.', files: [f] });
   const cleo = await idFor('cleo');
   const login = await fetch(`${srv.base}/api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: people.cleo }) });

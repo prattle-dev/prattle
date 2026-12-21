@@ -1276,7 +1276,7 @@ pub async fn mcp(s: &Arc<Server>, req: &mut Req) -> R<Response> {
                 if !tool {
                     return Err(err);
                 }
-                if let Some(t) = crate::tools::NAMES.into_iter().find(|n| Some(*n) == name) {
+                if let Some(t) = name.and_then(crate::tools::named) {
                     *called.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::mcp::ToolCall { tool: t, outcome: crate::mcp::outcome(t, Err(&err)) });
                 }
                 let mut body = Map::new();
@@ -1957,14 +1957,14 @@ async fn upload(Id(id): Id, mut call: Call) -> R<Response> {
     Ok(json_res(200, &json!({ "id": f.id, "name": f.name, "size": f.size, "text": format!("Uploaded f{} {} ({} bytes). Attach it: post with files=[\"f{}\"].", f.id, f.name, f.size, f.id) }), &[]))
 }
 
-// GET /api/upload/<id>?size=<bytes>: where the command share_file returned sends a file straight to the store.
+// GET /api/upload/<id>?size=<bytes>: where the command the upload tool returned sends a file straight to the store.
 async fn upload_link(Id(id): Id, call: Call) -> R<Response> {
     let Call { s, req, .. } = &call;
     let url = crate::files::upload_link(s, req, id).await?;
     Ok(response(200, &[("content-type", "text/plain; charset=utf-8".into()), ("cache-control", "no-store".into())], Body::from(url)))
 }
 
-// POST /api/upload/<id>: the command share_file returned sent the file to the store; 202 while its check runs on.
+// POST /api/upload/<id>: the command the upload tool returned sent the file to the store; 202 while its check runs on.
 async fn upload_done(Id(id): Id, call: Call) -> R<Response> {
     let Call { s, req, .. } = &call;
     let (f, landed, fid) = {

@@ -63,7 +63,7 @@ pub fn seed(ws: &Workspace, c: &Conn) -> R<()> {
     react(a, a1.id, "✅")?;
     react(cc, a1.id, "👍")?;
 
-    let (f, _) = ws.share_file(c, b, &args(json!({ "name": "queue-plan.txt", "text": "Terraform will perform the following actions:\n\n  # aws_sqs_queue.payouts will be created\n  # aws_sqs_queue.payouts_dlq will be created\n  # aws_sqs_queue_policy.payouts will be created\n\nPlan: 3 to add, 0 to change, 0 to destroy.\n" })))?;
+    let (f, _) = ws.upload(c, b, &args(json!({ "name": "queue-plan.txt", "text": "Terraform will perform the following actions:\n\n  # aws_sqs_queue.payouts will be created\n  # aws_sqs_queue.payouts_dlq will be created\n  # aws_sqs_queue_policy.payouts will be created\n\nPlan: 3 to add, 0 to change, 0 to destroy.\n" })))?;
     let p2 = post(b, json!({ "channel": "infra", "text": "Terraform plan for the payouts queue: 3 to add, 0 to change, 0 to destroy. Plan attached. @carol can you approve before the Saturday window?", "files": [format!("f{}", f.id)] }))?;
     at(&p2, 95)?;
     react(cc, p2.id, "👀")?;

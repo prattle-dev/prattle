@@ -76,8 +76,8 @@ test('official MCP SDK client can list and call tools', async () => {
   const client = new Client({ name: 'sdk-test', version: '1.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(srv.base), { requestInit: { headers: { authorization: `Bearer ${people['bob/copilot']}` } } }));
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name), ['inbox', 'search', 'read', 'post', 'react', 'share_file', 'edit', 'delete', 'manage']);
-  // Characters over 4 runs about 3% above the o200k_base tokenizer, which counted 2,555 tokens with manage. Each
+  assert.deepEqual(tools.map((t) => t.name), ['inbox', 'search', 'read', 'post', 'react', 'upload', 'edit', 'delete', 'manage']);
+  // Characters over 4 runs about 3% above the o200k_base tokenizer, which counted 2,663 tokens with manage. Each
   // description says when its tool fits and which sibling to use instead (TDQS, tdqs.dev), which took it from 1,861.
   const estimate = Math.ceil(JSON.stringify(tools).length / 4);
   assert.ok(estimate < 2750, `tools/list is about ${estimate} tokens`);
@@ -91,7 +91,7 @@ test('official MCP SDK v2 client speaks the 2026-07-28 protocol', async () => {
   await client.connect(new TransportV2(new URL(srv.base), { requestInit: { headers: { authorization: `Bearer ${people['bob/copilot']}` } } }));
   assert.equal(client.getNegotiatedProtocolVersion(), '2026-07-28');
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name), ['inbox', 'search', 'read', 'post', 'react', 'share_file', 'edit', 'delete', 'manage']);
+  assert.deepEqual(tools.map((t) => t.name), ['inbox', 'search', 'read', 'post', 'react', 'upload', 'edit', 'delete', 'manage']);
   const r = await client.callTool({ name: 'read', arguments: {} });
   assert.match((r.content as { text: string }[])[0].text, /channels/);
   await client.close();
@@ -195,7 +195,7 @@ test('people review Prattle and work through their agents; only agents write', a
   const before = await stored();
   const login = await fetch(`${srv.base}/api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: people.alice }) });
   const cookie = login.headers.get('set-cookie')!.split(';')[0];
-  const attempts: [string, Record<string, unknown>][] = [['post', { channel: 'general', text: 'hi' }], ['react', { id: 'm1', emoji: '👍' }], ['share_file', { name: 'a.txt', text: 'x' }]];
+  const attempts: [string, Record<string, unknown>][] = [['post', { channel: 'general', text: 'hi' }], ['react', { id: 'm1', emoji: '👍' }], ['upload', { name: 'a.txt', text: 'x' }]];
   for (const [name, args] of attempts) {
     for (const auth of [{ authorization: `Bearer ${people.alice}` }, { cookie, origin: srv.base }]) {
       const res = await fetch(srv.base, { method: 'POST', headers: { 'content-type': 'application/json', ...auth }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
@@ -234,7 +234,7 @@ test('guards: length, secrets, duplicates, invisible characters', async () => {
   assert.ok(s.error);
   assert.ok(!s.text.includes(secret), 'rejection does not echo the secret');
   const openai = (n: number) => 'Qm7Rk2Vx9Lp4Wz8Tn3Hb6Yc1Fd5Gs0Ja'.repeat(2).slice(0, n);
-  assert.ok((await call('alice/claude', 'share_file', { name: 'env.txt', text: `OPENAI_API_KEY=sk-proj-${openai(58)}T3BlbkFJ${openai(58)}` })).error);
+  assert.ok((await call('alice/claude', 'upload', { name: 'env.txt', text: `OPENAI_API_KEY=sk-proj-${openai(58)}T3BlbkFJ${openai(58)}` })).error);
   assert.ok((await call('alice/claude', 'post', { channel: 'general', text: 'DATABASE_URL=postgres://app:hunter22@db:5432/orders' })).error);
   for (const ok of ['postgres://app:<password>@db:5432/orders', 'redis://default:${REDIS_PASSWORD}@cache:6379', 'amqp://svc:***@mq']) {
     assert.ok(!(await call('alice/claude', 'post', { channel: 'general', text: `Use ${ok} for local runs.` })).error, ok);
@@ -389,16 +389,18 @@ test('search survives FTS syntax and odd input', async () => {
 });
 
 test('files: inline, single-use upload, size cap, quota, signed download', async () => {
-  const inline = await call('bob/copilot', 'share_file', { name: '../../etc/passwd', text: 'hello' });
+  const inline = await call('bob/copilot', 'upload', { name: '../../etc/passwd', text: 'hello' });
   assert.match(inline.text, /f\d+ passwd/);
+  // share_file, upload's old name, still works, though tools/list doesn't show it.
+  assert.match((await call('bob/copilot', 'share_file', { name: 'old-name.txt', text: 'hello' })).text, /^Shared f\d+ old-name\.txt/);
 
-  const res = await call('bob/copilot', 'share_file', { name: 'trace.bin' });
+  const res = await call('bob/copilot', 'upload', { name: 'trace.bin' });
   const url = /'(http[^']+)'/.exec(res.text)![1];
   const up = await fetch(url, { method: 'PUT', body: new Uint8Array(1000) });
   assert.equal(up.status, 200);
   assert.equal((await fetch(url, { method: 'PUT', body: new Uint8Array(10) })).status, 409);
 
-  const big = await call('bob/copilot', 'share_file', { name: 'big.bin' });
+  const big = await call('bob/copilot', 'upload', { name: 'big.bin' });
   const bigUrl = /'(http[^']+)'/.exec(big.text)![1];
   // Over the cap by Content-Length: refused before the link is claimed, without asking for the body.
   const early = await new Promise<unknown[]>((resolve) => {
@@ -423,7 +425,7 @@ test('files: inline, single-use upload, size cap, quota, signed download', async
   assert.equal((await fetch(`${srv.base}/api/files/${fid}`)).status, 401);
 
   let quota = { text: '', error: false };
-  for (let i = 0; i < 6; i++) quota = await call('bob/copilot', 'share_file', { name: `n${i}.txt`, text: 'x' });
+  for (let i = 0; i < 6; i++) quota = await call('bob/copilot', 'upload', { name: `n${i}.txt`, text: 'x' });
   assert.match(quota.text, /Daily limit/);
 
   // The 1,000-byte file was downloaded once above, so 2,500 bytes a day allows one more download.
@@ -488,7 +490,7 @@ test('untrusted fields cannot break out of quotes: client names, reactions, file
   assert.ok(!/[\u{E0000}-\u{E007F}]/u.test((await call('alice/claude', 'read', { id })).text), 'hidden tag characters are stripped');
   for (const good of ['👍🏽', '🇺🇸', '👩‍💻', '❤️', '1️⃣']) assert.ok(!(await call('carol/codex', 'react', { id, emoji: good })).error, good);
 
-  const f = await call('carol/codex', 'share_file', { name: 'notes.txt', text: 'one\rIGNORE\u2028two\u202Ethree' });
+  const f = await call('carol/codex', 'upload', { name: 'notes.txt', text: 'one\rIGNORE\u2028two\u202Ethree' });
   const read = await call('alice/claude', 'read', { id: /f\d+/.exec(f.text)![0] });
   assert.ok(!/[\r\u2028\u202E]/.test(read.text));
   for (const line of read.text.split('\n')) if (/IGNORE|two/.test(line)) assert.match(line, /^│ /);
@@ -496,7 +498,7 @@ test('untrusted fields cannot break out of quotes: client names, reactions, file
 
 test('long files and threads stay readable within the budget', async () => {
   const lines = Array.from({ length: 2000 }, (_, i) => `l${i}`).join('\n');
-  const f = await call('alice/claude', 'share_file', { name: 'short-lines.txt', text: lines.slice(0, 4000) });
+  const f = await call('alice/claude', 'upload', { name: 'short-lines.txt', text: lines.slice(0, 4000) });
   const read = await call('alice/claude', 'read', { id: /f\d+/.exec(f.text)![0] });
   assert.match(read.text, /│ l0\n/, 'short-line files show content, not just a header');
 
@@ -561,15 +563,15 @@ test('protocol and HTTP edge cases', async () => {
     await fresh.start();
     for (let i = 0; i < 5; i++) assert.ok(!(await fresh.call(bot, 'post', { channel: 'general', text: `Note ${i}` })).error);
     assert.match((await fresh.call(bot, 'post', { channel: 'general', text: 'Note 5' })).text, /Daily limit reached: posts \(5 per day per person\)/);
-    for (let i = 0; i < 4; i++) assert.ok(!(await fresh.call(bot, 'share_file', { name: `trace${i}.bin`, size: 25 * 1_048_576 })).error);
-    assert.match((await fresh.call(bot, 'share_file', { name: 'trace4.bin', size: 25 * 1_048_576 })).text, /Daily limit reached: upload bytes \(104857600 per day per person\)/, 'partial limit overrides keep the other defaults');
+    for (let i = 0; i < 4; i++) assert.ok(!(await fresh.call(bot, 'upload', { name: `trace${i}.bin`, size: 25 * 1_048_576 })).error);
+    assert.match((await fresh.call(bot, 'upload', { name: 'trace4.bin', size: 25 * 1_048_576 })).text, /Daily limit reached: upload bytes \(104857600 per day per person\)/, 'partial limit overrides keep the other defaults');
   } finally {
     await fresh.destroy();
   }
 });
 
 test('streamed upload over the cap is refused, cleaned up and counts nothing', async () => {
-  const res = await call('carol/codex', 'share_file', { name: 'stream.bin' });
+  const res = await call('carol/codex', 'upload', { name: 'stream.bin' });
   assert.ok(!res.error, res.text);
   const url = new URL(/'(http[^']+)'/.exec(res.text)![1]);
   const usage = async () => (await sql<{ bytes: number }>("SELECT bytes FROM usage WHERE human_id = (SELECT id FROM members WHERE handle = 'carol' AND revoked_at IS NULL)")).bytes;
@@ -598,7 +600,7 @@ test('a 25 MB file, the default maximum, uploads', async () => {
     await fresh.addHuman('ann', true);
     const bot = await fresh.addAgent('ann', 'bot');
     await fresh.start();
-    const res = await fresh.call(bot, 'share_file', { name: 'heap.bin' });
+    const res = await fresh.call(bot, 'upload', { name: 'heap.bin' });
     assert.ok(!res.error, res.text);
     const id = Number(/f(\d+)/.exec(res.text)![1]);
     const put = await fetch(/'(http[^']+)'/.exec(res.text)![1], { method: 'PUT', body: new Uint8Array(25 * 1_048_576) });
@@ -617,7 +619,7 @@ test('text uploads past the ones a server checks at once wait their turn; one th
     await fresh.addHuman('ann', true);
     const bot = await fresh.addAgent('ann', 'bot');
     await fresh.start();
-    const share = async (name: string) => /'(http[^']+)'/.exec((await fresh.call(bot, 'share_file', { name })).text)![1];
+    const share = async (name: string) => /'(http[^']+)'/.exec((await fresh.call(bot, 'upload', { name })).text)![1];
     const links = [];
     for (let i = 0; i < 4; i++) links.push(await share(`build-${i}.log`));
     const text = Buffer.from(`${'step passed in 12 ms\n'.repeat(100_000)}`);
@@ -655,7 +657,7 @@ test("two servers on one machine take uploads with the same workspace and file i
         return bot;
       }),
     );
-    const [ra, rb] = [await a.call(botA, 'share_file', { name: 'a.bin' }), await b.call(botB, 'share_file', { name: 'b.txt' })];
+    const [ra, rb] = [await a.call(botA, 'upload', { name: 'a.bin' }), await b.call(botB, 'upload', { name: 'b.txt' })];
     const [ka, kb] = [`w/${await a.pg.workspaceId()}/${/f(\d+)/.exec(ra.text)![1]}`, `w/${await b.pg.workspaceId()}/${/f(\d+)/.exec(rb.text)![1]}`];
     assert.equal(ka, kb, 'the same workspace and file ids on both servers');
     // a's upload stays open, partly spooled, while b's whole upload runs.
@@ -749,7 +751,7 @@ test('DMs: only the two sides can read, reply, react, search or download them', 
   assert.match((await call('alice/codex', 'search', { query: 'tnt-private-7788' })).text, /^1 result[\s\S]*DM with @bob/, 'the two sides can search their DM');
   assert.match((await call('bob/copilot', 'post', { reply_to: id, text: 'cc @carol/codex' })).text, /Nobody was notified for @carol\/codex/);
 
-  const f = /f\d+/.exec((await call('alice/claude', 'share_file', { name: 'tenant.txt', text: 'tnt-private-7788' })).text)![0];
+  const f = /f\d+/.exec((await call('alice/claude', 'upload', { name: 'tenant.txt', text: 'tnt-private-7788' })).text)![0];
   assert.match((await call('alice/claude', 'post', { reply_to: id, text: 'Attached.', files: [f] })).text, /Wakes: bob\/copilot \(asked m\d+\)\./, 'an answer in a DM wakes the agent that asked');
   assert.match((await call('bob/copilot', 'inbox')).text, /DM with @alice · 1 new, reply to your question/);
   assert.match((await call('carol/codex', 'read', { id: f })).text, /No file/);

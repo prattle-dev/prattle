@@ -57,7 +57,7 @@ pub fn too_large_message(max: f64) -> String {
     format!("File too large (max {} {unit}).", js::fmt_num(if n >= 0.01 { (n * 100.0).round() / 100.0 } else { n }))
 }
 
-const INVALID_LINK: &str = "Upload link is invalid or expired. Call share_file again.";
+const INVALID_LINK: &str = "Upload link is invalid or expired. Call upload again.";
 // For a download or view another site started (http::from_another_site).
 const OPEN_IN_PRATTLE: &str = "Open the file from Prattle.";
 
@@ -113,7 +113,7 @@ pub async fn upload(s: &Arc<Server>, req: &mut Req, id: i64) -> R<FileRow> {
         return fail(INVALID_LINK, 403);
     }
     if ws.direct() {
-        return fail("This link takes no file itself: run the whole command share_file returned, which sends the file to storage.", 405);
+        return fail("This link takes no file itself: run the whole command the upload tool returned, which sends the file to storage.", 405);
     }
     refuse_declared(req, ws.max_file_bytes()).await?;
     // Claim the link in the database before reading the body, so two PUTs to one link can't both
@@ -260,7 +260,7 @@ pub(crate) fn check_text(mut next: impl FnMut() -> R<Option<Vec<u8>>>) -> R<Vec<
 }
 
 // GET /api/upload/<id>?size=<bytes> on a server that takes uploads straight to the store
-// (Workspace::direct), from the command share_file returned, with the size it measured, which counts
+// (Workspace::direct), from the command the upload tool returned, with the size it measured, which counts
 // against the day and the stored files as far as it's larger than the file counts already
 // (Workspace::sized). The answer is a presigned PUT of the file's object for exactly that size, good for
 // 15 minutes, which the command sends the file to. Asking again gives a fresh one until the file lands.
@@ -283,13 +283,13 @@ pub async fn upload_link(s: &Arc<Server>, req: &Req, id: i64) -> R<String> {
     .await
 }
 
-const USED: &str = "This upload link was already used. Call share_file again for a new one.";
+const USED: &str = "This upload link was already used. Call upload again for a new one.";
 
 // How long a confirmation waits for its file's check before answering that it's still running: under the
 // 60 seconds a load balancer or CDN in front gives a response. PRATTLE_UPLOAD_CHECK_SECONDS is for tests.
 static CHECK_WAIT: LazyLock<std::time::Duration> = LazyLock::new(|| std::time::Duration::from_secs_f64(crate::js::env_number("PRATTLE_UPLOAD_CHECK_SECONDS", 40.0)));
 
-// POST /api/upload/<id>, after the command share_file returned sent the file to the store: the file lands at
+// POST /api/upload/<id>, after the command the upload tool returned sent the file to the store: the file lands at
 // the object's size once it's there, no larger than the file counts, and, for text, passed the secrets
 // check (check_text, read from the store a piece at a time). Claimed first, so two confirmations can't both
 // land it; one that finds no object yet, or fails on the store, gives the claim back to try again, and any
@@ -318,7 +318,7 @@ pub async fn confirm(s: &Arc<Server>, req: &Req, id: i64) -> R<(FileRow, bool)> 
                 Ok((n, if head.contains(&0) { "binary" } else { "text" }))
             }
             None => fail("The file hasn't reached storage. Run the whole upload command again.", 409),
-            Some(_) => fail("The file in storage is larger than its upload link allowed. Call share_file again.", 400),
+            Some(_) => fail("The file in storage is larger than its upload link allowed. Call upload again.", 400),
         }
     }))
     .await?;

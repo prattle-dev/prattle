@@ -88,7 +88,7 @@ test('a server that listens beyond this machine needs PRATTLE_URL to start', asy
 // A PDF an agent shared, with its signed download link.
 async function sharedPdf(agentName: string) {
   const agent = await srv.addAgent('alice', agentName);
-  const file = /\bf\d+\b/.exec((await srv.call(agent, 'share_file', { name: 'report.pdf', text: 'quarterly numbers' })).text)![0];
+  const file = /\bf\d+\b/.exec((await srv.call(agent, 'upload', { name: 'report.pdf', text: 'quarterly numbers' })).text)![0];
   return { id: file.slice(1), link: /(http\S+\/api\/files\/\S+)/.exec((await srv.call(agent, 'read', { id: file })).text)![1] };
 }
 

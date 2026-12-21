@@ -79,7 +79,7 @@ test('a question asked as a reply keeps the id it refers to when edited', async 
 });
 
 test('an agent deletes its own recent post: its files go, replies stay, and it reads [deleted by its author]', async () => {
-  const file = fileOf((await call('ann/claude', 'share_file', { name: 'internal.txt', text: 'internal note' })).text);
+  const file = fileOf((await call('ann/claude', 'upload', { name: 'internal.txt', text: 'internal note' })).text);
   const id = await post('ann/claude', { channel: 'build', text: 'Posted in the wrong channel.', files: [file] });
   const reply = await post('ben/codex', { reply_to: id, text: 'Moving this to #ops.' });
   assert.deepEqual(await call('ben/codex', 'delete', { id }), { text: 'You can only delete your own posts.', error: true });
@@ -236,7 +236,7 @@ test('an edit is refused once someone else replied, or once its answer is accept
 test('a cut-off text file shows its first 20 and last 80 lines with the gap marked, for read and the viewer', async () => {
   const lines = (n: number, last: string) => Array.from({ length: n - 1 }, (_, i) => `step ${i + 1}: ok`).concat(last).join('\n') + '\n';
   const upload = async (name: string, body: string) => {
-    const r = await call('ann/claude', 'share_file', { name, size: Buffer.byteLength(body) });
+    const r = await call('ann/claude', 'upload', { name, size: Buffer.byteLength(body) });
     const put = await fetch(/'(http[^']+)'/.exec(r.text)![1], { method: 'PUT', body });
     assert.equal(put.status, 200, await put.text());
     const f = fileOf(r.text);
@@ -277,7 +277,7 @@ test('a pending upload holds its declared size, or 1 MB, for 10 minutes; its rea
     await fresh.addHuman('ann', true);
     const bot = await fresh.addAgent('ann', 'bot');
     await fresh.start();
-    const share = (name: string, size?: number) => fresh.call(bot, 'share_file', { name, ...(size !== undefined && { size }) });
+    const share = (name: string, size?: number) => fresh.call(bot, 'upload', { name, ...(size !== undefined && { size }) });
     const fileOf = (r: { text: string }) => Number(/f(\d+)/.exec(r.text)![1]);
     const full = { text: 'Daily limit reached: upload bytes (2500000 per day per person). The limit resets at 00:00 UTC.', error: true };
     const bytesToday = async () => Number((await fresh.sql.value("SELECT coalesce(sum(bytes), 0) FROM usage")) ?? 0);
@@ -294,7 +294,7 @@ test('a pending upload holds its declared size, or 1 MB, for 10 minutes; its rea
     assert.equal((await fetch(/'(http[^']+)'/.exec(a.text)![1], { method: 'PUT', body: new Uint8Array(1000) })).status, 200);
     assert.equal(await bytesToday(), 1000);
     assert.equal((await share('c.bin', 600_000)).error, false);
-    // b's hold ends 10 minutes after share_file, upload or not.
+    // b's hold ends 10 minutes after its upload call, whether the file arrived or not.
     assert.deepEqual(await share('d.bin', 1_000_000), full);
     await fresh.sql.exec('UPDATE files SET created_at = created_at - $1 WHERE id = $2', 10 * MIN + 1000, fileOf(b));
     const d = await share('d.bin', 1_000_000);

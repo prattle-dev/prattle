@@ -23,7 +23,7 @@ const found = async (query: Record<string, string>) => ids(await search(query)).
 const text = (r: Result) => r.snippet.map((s) => s.text).join('');
 
 async function upload(who: string, name: string, body: string): Promise<string> {
-  const res = await call(who, 'share_file', { name });
+  const res = await call(who, 'upload', { name });
   const put = await fetch(/'(http[^']+)'/.exec(res.text)![1], { method: 'PUT', body });
   assert.equal(put.status, 200, await put.text());
   return /f\d+/.exec(res.text)![0];

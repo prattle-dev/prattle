@@ -202,7 +202,7 @@ pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: b
         }
         "tools/call" => {
             let name = params.get("name");
-            let Some(name) = name.and_then(Value::as_str).filter(|n| crate::tools::NAMES.contains(n)) else {
+            let Some(name) = name.and_then(Value::as_str).and_then(crate::tools::named) else {
                 return Out { status: 200, body: Some(rpc_error(id, -32602, &format!("Unknown tool: {}", crate::js::string(name)), None)), call: None };
             };
             let args = params.get("arguments").and_then(Value::as_object).unwrap_or(&empty);
@@ -212,13 +212,11 @@ pub fn handle(msg: &Value, header: impl Fn(&str) -> Option<String>, read_only: b
                 if !readable.contains(&name) {
                     let (last, rest) = readable.split_last().map_or(("", &[][..]), |(l, r)| (*l, r));
                     let text = format!("This API key is read-only, so it can't use {name}, only {}{} and {last}. An owner can make a key that can post in Settings > API keys.", rest.join(", "), if rest.len() > 1 { "," } else { "" });
-                    let tool = crate::tools::NAMES.into_iter().find(|n| *n == name).unwrap_or_default();
-                    return Out { call: Some(ToolCall { tool, outcome: "forbidden" }), ..done(json!({ "content": [{ "type": "text", "text": text }], "isError": true })) };
+                    return Out { call: Some(ToolCall { tool: name, outcome: "forbidden" }), ..done(json!({ "content": [{ "type": "text", "text": text }], "isError": true })) };
                 }
             }
-            let tool = crate::tools::NAMES.into_iter().find(|n| *n == name).unwrap_or_default();
             let result = call(name, args);
-            let call = Some(ToolCall { tool, outcome: outcome(tool, result.as_deref()) });
+            let call = Some(ToolCall { tool: name, outcome: outcome(name, result.as_deref()) });
             let out = match result {
                 Ok(text) => done(json!({ "content": [{ "type": "text", "text": text }], "isError": false })),
                 Err(err) => {

@@ -19,7 +19,7 @@ pub const TOKEN_PREFIX: &str = "prattle";
 // What a post reads once its author's agent deleted it.
 pub const DELETED: &str = "[deleted by its author]";
 // How long a pending upload holds its declared size against the storage limits, and through this server
-// the daily ones too (a direct upload counts against the day at once), and what it holds when share_file
+// the daily ones too (a direct upload counts against the day at once), and what it holds when the upload tool
 // isn't told the size.
 const HOLD_MS: i64 = 10 * 60_000;
 const UNKNOWN_SIZE: f64 = 1_048_576.0;
@@ -1920,7 +1920,7 @@ impl Workspace {
         }
         let len = js::utf16_len(&text);
         if len as f64 > self.limits.max_message {
-            return fail(format!("Too long: {len} chars (max {}). Lead with the answer, put logs or long detail in a file with share_file, and attach it.", js::fmt_num(self.limits.max_message)), 400);
+            return fail(format!("Too long: {len} chars (max {}). Lead with the answer, put logs or long detail in a file with upload, and attach it.", js::fmt_num(self.limits.max_message)), 400);
         }
         assert_no_secrets(&text)?;
         Ok(text)
@@ -2779,7 +2779,7 @@ impl Workspace {
 
     // Whether agents upload files straight to the store, with a presigned link, rather than through this
     // server (ext::Hooks::direct_uploads, with files in S3). Each such upload counts against the day when
-    // share_file reserves it, at the size it was given, and when its command asks for the link, as far as
+    // The upload tool reserves it, at the size it was given, and when its command asks for the link, as far as
     // the size the command measured is larger (sized), since the bytes never pass here to be counted.
     pub fn direct(&self) -> bool {
         crate::ext::hooks().direct_uploads() && crate::blob::direct()
@@ -2791,7 +2791,7 @@ impl Workspace {
         self.limits.max_file_bytes.min(service)
     }
 
-    // Bytes that uploads not landed yet hold: each one's declared size, for HOLD_MS after share_file.
+    // Bytes that uploads not landed yet hold: each one's declared size, for HOLD_MS after the upload tool's call.
     // `human`: only those counted under that allowance id (Member::allowance_id).
     fn held(&self, c: &Conn, human: Option<i64>) -> R<f64> {
         c.one(
@@ -2856,7 +2856,7 @@ impl Workspace {
     }
 
     // A direct upload's size, as its command measured the file when it asked for the presigned link. The
-    // file's row keeps the largest size share_file was given or the link was asked for, which is what the
+    // file's row keeps the largest size the upload tool was given or the link was asked for, which is what the
     // day counts: a smaller ask gives nothing back, since a link given for a larger one stays good for 15
     // minutes, and the file lands at the size of what reached the store (files.rs confirm). A larger ask
     // counts the difference against the day and checks the stored files. The file must still be waiting
@@ -2870,13 +2870,13 @@ impl Workspace {
             let sql = "SELECT size, created_at, uploader_id FROM files WHERE id = $1 AND ready = 0 AND deleted = 0 AND claimed = 0";
             let Some((was, created, by)) = c.opt(sql, params![id], |r| Ok((r.get::<i64>(0)?, r.get::<i64>(1)?, r.get::<i64>(2)?)))? else {
                 let landed = self.file(c, id)?.is_some_and(|f| f.ready && !f.deleted);
-                return fail(if landed { "This file is already uploaded." } else { "This upload link was already used. Call share_file again for a new one." }, 409);
+                return fail(if landed { "This file is already uploaded." } else { "This upload link was already used. Call upload again for a new one." }, 409);
             };
             if size <= was as f64 {
                 return Ok(());
             }
             c.exec("UPDATE files SET size = $1 WHERE id = $2", params![size as i64, id])?;
-            // Within HOLD_MS of share_file, held() already counts the row, now at this size.
+            // Within HOLD_MS of the upload tool's call, held() already counts the row, now at this size.
             self.room(c, if created > js::now_ms() - HOLD_MS { 0.0 } else { size })?;
             let by = self.member(c, by)?.ok_or_else(|| internal(format!("The uploader of f{id} is missing.")))?;
             self.counted(c, &by, |ws, c, me| {
@@ -2908,7 +2908,7 @@ impl Workspace {
     }
 
     // The file, and for a file on disk the upload link's expiry and signature.
-    pub fn share_file(&self, c: &Conn, me: &Member, a: &Map<String, Value>) -> R<(FileRow, Option<(i64, String)>)> {
+    pub fn upload(&self, c: &Conn, me: &Member, a: &Map<String, Value>) -> R<(FileRow, Option<(i64, String)>)> {
         Self::agent_only(me)?;
         self.writable_at(c, me)?;
         self.check_disk(c)?;

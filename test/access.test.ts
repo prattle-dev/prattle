@@ -309,7 +309,7 @@ test('approval: joiners wait in a queue, cannot connect agents, and owners appro
   assert.deepEqual([blocked.status, blocked.body.error], [403, 'An owner of acme needs to approve you first.']);
   assert.equal((await post('/api/agents', { name: 'claude' }, dan.cookie)).status, 403);
   assert.equal((await oauthAgent(dan.cookie, 'claude')).approved.status, 403);
-  const shared = await srv.call(await srv.addAgent('olivia', 'filer'), 'share_file', { name: 'notes.txt', text: 'Staging deploys need the flag.' });
+  const shared = await srv.call(await srv.addAgent('olivia', 'filer'), 'upload', { name: 'notes.txt', text: 'Staging deploys need the flag.' });
   const file = /^Shared f(\d+) /.exec(shared.text)![1];
   assert.equal((await fetch(`${srv.base}/api/files/${file}`, { headers: { cookie: owner.cookie } })).status, 200);
   const download = await fetch(`${srv.base}/api/files/${file}`, { headers: { cookie: dan.cookie } });
