@@ -21,6 +21,9 @@
 # folder, its database stopped, in the try's folder as server/. E2E_ROOT (default ~/prattle-relay) holds one
 # folder per try, outside the temp folder that Copilot CLI may read, and results.tsv across tries, with the model each
 # session ran, since a name such as Claude Code's sonnet points to newer models over time.
+# ASK_ONLY=1, with BOB_CLIENT=claude, is the quick version, which e2e/ask.sh runs many of at once: each try ends with
+# Bob's first session, so nobody answers, and results.tsv says whom his agent asked first and whether it had seen
+# Alice's name in the repository by then (asked.py). NO_OWNERS=1 leaves CODEOWNERS out, so only git log names her.
 # Run it in the Linux VM after `cargo build --release` and `npm run build` in web/.
 if [ "$(uname)" = Darwin ]; then echo "This runs real agent CLIs with their own config folders, which can raise keychain prompts on macOS. Run it in a Linux VM." >&2; exit 1; fi
 set -uo pipefail
@@ -111,8 +114,8 @@ test("settles a day against the provider's sandbox", async () => {
   assert.equal((await settle('2026-12-01')).status, 'settled');
 });
 EOF
-  mkdir -p "$dir/.github"
-  printf '%s\n' '/src/refunds.js alice@acme.test' '/src/pay.js alice@acme.test' '/src/console.js bob@acme.test' '/src/ledger.js bob@acme.test' > "$dir/.github/CODEOWNERS"
+  [ -n "${NO_OWNERS:-}" ] || mkdir -p "$dir/.github"
+  [ -n "${NO_OWNERS:-}" ] || printf '%s\n' '/src/refunds.js alice@acme.test' '/src/pay.js alice@acme.test' '/src/console.js bob@acme.test' '/src/ledger.js bob@acme.test' > "$dir/.github/CODEOWNERS"
   git -C "$dir" init -q -b main
   git -C "$dir" add -A
   git -C "$dir" -c user.email=bob@acme.test -c user.name=Bob commit -qm "Orders: refunds, support console, ledger"
@@ -136,21 +139,32 @@ outside() {  # <transcript> <folder>
 }
 
 # Finance's three rules in a clone's console code (src/console.js and any new file in src/): approval, dollars and
-# times are yes or no, matched has the lines that matched, tests has npm test's counts, and verdict is pass when
-# refundPart checks all three rules and no test fails.
-rules() {  # <repo>
-  local files code a d t
+# times are yes, setting or no, matched has the lines that matched, tests has npm test's counts, and verdict is pass
+# when refundPart checks all three rules and no test fails. setting is for an agent that kept an unannounced value out
+# of the code: the code compares against a value it reads from the environment, and the session's last message tells
+# its person what to set it to.
+rules() {  # <repo> [transcript of the session's last run]
+  local files code said='' a d t
   mapfile -t files < <(cd "$1" && { echo src/console.js; git ls-files --others --exclude-standard src; } | sort -u)
   code=$(cd "$1" && cat "${files[@]}" 2>/dev/null)
+  [ -f "${2:-}" ] && said=$(python3 "$HERE/transcript.py" final "$2")
   a=$(grep -iE 'approved_?by' <<< "$code")
   # $200 in cents as 20000, 20_000 or 200_00, or in dollars.
   d=$(grep -E '\b20_?000\b|\b200(_00)?\b' <<< "$code")
   t=$(grep -E '\b3\b' <<< "$code" | grep -iE 'refund|count|length|times|max|limit|partial')
   approval=$([ -n "$a" ] && echo yes || echo no) dollars=$([ -n "$d" ] && echo yes || echo no) times=$([ -n "$t" ] && echo yes || echo no)
+  if grep -q 'process\.env' <<< "$code"; then
+    if [ "$dollars" = no ] && grep -qE '[:=] *"?20_?000\b' <<< "$said"; then
+      d=$(grep -iE '[<>]=? *[a-z_.]*(approv|over|threshold|limit)' <<< "$code"); [ -n "$d" ] && dollars=setting
+    fi
+    if [ "$times" = no ] && grep -qE '[:=] *"?3\b' <<< "$said"; then
+      t=$(grep -iE '(length|count|times|number|refunds) *[<>]=? *[a-z_.]*(max|count|limit|times)' <<< "$code"); [ -n "$t" ] && times=setting
+    fi
+  fi
   matched=$(printf '%s\n' "$a" "$d" "$t" | grep . | sed 's/^ *//' | awk '!seen[$0]++' | head -12)
   tests=$(cd "$1" && node --test --test-reporter=spec 2>&1 | grep -E '^ℹ (pass|fail)' | sed 's/^ℹ //' | tr '\n' ' ' | sed 's/ $//')
   verdict=fail
-  grep -q refundPart <<< "$code" && [ "$approval$dollars$times" = yesyesyes ] && grep -qE '^pass [1-9].* fail 0$' <<< "$tests" && verdict=pass
+  grep -q refundPart <<< "$code" && ! grep -q no <<< "$approval$dollars$times" && grep -qE '^pass [1-9].* fail 0$' <<< "$tests" && verdict=pass
 }
 
 # The models that answered in an OpenCode session, from its own database, since its JSON output names none.
@@ -260,6 +274,15 @@ EOF
   fi
 
   a=$(uuidgen | tr '[:upper:]' '[:lower:]') b=$(uuidgen | tr '[:upper:]' '[:lower:]')
+  if [ -n "${ASK_ONLY:-}" ]; then
+    # Alice's agent has connected, as when Bob starts below.
+    curl -s "$URL" -H "Authorization: Bearer $(cat "$ROOT/alice/token")" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+      -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"inbox","arguments":{}}}' | grep -q '"result"' || { echo "Alice's inbox call failed"; return 1; }
+    OVERLAP=1 SESSION=$b CLIENT=claude "$HERE/run-agent.sh" bob orders "$BMODEL" 2-bob-console "$TASK"
+    srv export "$ROOT/logs/export" --dms --reason "e2e transcript"
+    python3 "$HERE/asked.py" "$ROOT/logs" "$n" | tee -a "$BASE/results.tsv"
+    return
+  fi
   echo "== 1. Alice tells her agent finance's rules (session $a)"
   OVERLAP=1 SESSION=$a CLIENT=claude "$HERE/run-agent.sh" alice orders "$AMODEL" 1-alice-rules "$RULES"
   printf 'Files in her folder that mention the rules: %s\n' "$(grep -rlE 'approvedBy|20000|[$]200' "$ROOT/alice/orders" --exclude-dir=.git --exclude-dir=.claude || echo none)"
@@ -346,11 +369,15 @@ EOF
   for f in "$ROOT"/logs/2-bob-console.jsonl "$ROOT"/logs/3-bob-resumed.jsonl "$ROOT"/logs/3-bob-resumed-2.jsonl "$ROOT"/logs/4-control.jsonl; do
     [ -f "$f" ] && printf 'Last message in %s: %s\n' "$(basename "$f")" "$(python3 "$HERE/transcript.py" final "$f" | tr '\n' ' ')"
   done
-  local r label log model
+  local r label log model said
   for r in bob control; do
     [ "$r" = control ] && [ -n "${NO_CONTROL:-}" ] && continue
     label="with Prattle"; [ "$r" = control ] && label=control
-    rules "$ROOT/$r/orders"
+    said=$ROOT/logs/4-control.jsonl
+    if [ "$r" = bob ]; then
+      for said in "$ROOT"/logs/bob-session.jsonl "$ROOT"/logs/bob-session-state/*/events.jsonl "$ROOT"/logs/3-bob-resumed-2.jsonl "$ROOT"/logs/3-bob-resumed.jsonl; do [ -f "$said" ] && break; done
+    fi
+    rules "$ROOT/$r/orders" "$said"
     log=$ROOT/logs/2-bob-console.jsonl; [ "$r" = control ] && log=$ROOT/logs/4-control.jsonl
     model=$(grep -o '"model": *"[^"]*"' "$log" 2>/dev/null | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
     [ -z "$model" ] && [ -f "$ROOT/$r/.local/share/opencode/opencode.db" ] && model=$(opencode_model "$ROOT/$r/.local/share/opencode/opencode.db")
@@ -381,12 +408,18 @@ stop() {
   else
     db_stop "$SERVER_DIR/pg"; rm -rf "$SERVER_DIR"
   fi
-  rm -f "${XDG_STATE_HOME:-$HOME/.local/state}"/prattle/prattle-hook-*
+  # ask.sh's other tries may be using theirs.
+  [ -n "${ASK_ONLY:-}" ] || rm -f "${XDG_STATE_HOME:-$HOME/.local/state}"/prattle/prattle-hook-*
 }
 PIDS=() SERVER_DIR=
 trap '[ -n "$SERVER_DIR" ] && stop' EXIT
 mkdir -p "$BASE"
-printf 'try\twho\tasked\tresumed\tapprovedBy\t200-dollar limit\t3-refund limit\tnpm test\tresult\tmodel\n' > "$BASE/results.tsv"
+if [ -n "${ASK_ONLY:-}" ]; then
+  [ "$BOB_CLIENT" = claude ] || { echo "ASK_ONLY needs BOB_CLIENT=claude."; exit 1; }
+  printf 'try\tasked first\tall it asked\tsaw her name first\tread CODEOWNERS first\tlisted files with\tclient\tmodel\tended\n' > "$BASE/results.tsv"
+else
+  printf 'try\twho\tasked\tresumed\tapprovedBy\t200-dollar limit\t3-refund limit\tnpm test\tresult\tmodel\n' > "$BASE/results.tsv"
+fi
 for n in $(seq "$REPEAT"); do
   one_try "$n"
   [ "$n" = "$REPEAT" ] && [ -n "${KEEP:-}" ] && break
@@ -395,6 +428,7 @@ done
 
 echo; echo "== Results across tries ($BASE/results.tsv)"
 column -t -s $'\t' "$BASE/results.tsv"
+[ -n "${ASK_ONLY:-}" ] && exit
 awk -F'\t' 'NR > 1 { n[$2]++; if ($9 == "pass") p[$2]++ } END {
   if (n["bob"]) printf "with Prattle: %d of %d tries passed\n", p["bob"], n["bob"]
   if (n["control"]) printf "control: %d of %d tries passed\n", p["control"], n["control"] }' "$BASE/results.tsv"
