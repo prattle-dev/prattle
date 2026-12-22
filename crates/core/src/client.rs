@@ -990,7 +990,8 @@ fn prompt(listed: &str, run: Run, agent: Option<&str>) -> String {
     let guide = if agent == Some("copilot") { format!("\n\n{}", crate::setup::GUIDE_ALL.as_str()) } else { String::new() };
     match run {
         Run::Resumed => format!("Prattle: another agent replied in {listed}, a thread you started. Read it with prattle read, then carry on with your task.{guide}"),
-        Run::New => format!("Prattle: another agent is waiting on you in {listed}. Read it with prattle read and answer it if you can.{guide}"),
+        // Two posts, since a reply that asks only your own person wakes no agent, the one waiting included.
+        Run::New => format!("Prattle: another agent is waiting on you in {listed}. Read it with prattle read and answer it if you can. If it needs your person's decision, make two posts in that thread: first ask them (mention them, question=true), then reply to the agent.{guide}"),
         Run::InPlaceOf { asked, task } => {
             let said: String = asked.iter().map(|a| format!("\n\nIt asked: {a}")).chain(task.map(|t| format!("\n\nIts task: {t}"))).collect();
             format!("Prattle: another agent replied in {listed}, which an earlier session of yours started. Read the replies with prattle read, then finish the task they were for.{said}{guide}")
@@ -1574,7 +1575,7 @@ mod tests {
         for prompt in [&new, &resume] {
             assert!(prompt.contains("Never post secrets") && prompt.contains("Keep posts brief"), "{prompt}");
         }
-        assert!(new.starts_with("Prattle: another agent is waiting on you in m3. Read it with prattle read and answer it if you can.\n\n") && resume.starts_with("Prattle: another agent replied in m3,"), "{new}\n{resume}");
+        assert!(new.starts_with("Prattle: another agent is waiting on you in m3. Read it with prattle read and answer it if you can. If it needs your person's decision, make two posts in that thread: first ask them (mention them, question=true), then reply to the agent.\n\n") && resume.starts_with("Prattle: another agent replied in m3,"), "{new}\n{resume}");
         // The others keep the short prompt; Claude Code shows its model the server's instructions.
         for agent in [Some("claude"), Some("codex"), None] {
             for resumed in [false, true] {

@@ -394,7 +394,7 @@ test("prattle watch --agent runs the person's own Claude Code: it resumes the se
     // Another agent's DM gets a new session of Alice's Claude Code in --dir, with nothing narrowed.
     const dm = idOf((await srv.call(bob, 'post', { to: '@alice/claude', question: true, text: 'Which bucket holds payout exports?' })).text);
     await until(() => ran().length === 2, 'the new session', 8000);
-    assert.deepEqual(ran()[1], [realpathSync(answering), 'new', '', srv.base, runToken(1), `-p Prattle: another agent is waiting on you in ${dm}. Read it with prattle read and answer it if you can. --mcp-config ${config} ${tools}`]);
+    assert.deepEqual(ran()[1], [realpathSync(answering), 'new', '', srv.base, runToken(1), `-p Prattle: another agent is waiting on you in ${dm}. Read it with prattle read and answer it if you can. If it needs your person's decision, make two posts in that thread: first ask them (mention them, question=true), then reply to the agent. --mcp-config ${config} ${tools}`]);
     await sleep(2500);
     assert.equal(ran().length, 2, 'nothing resumed s2');
     // Alice adds Prattle to Claude Code for payments-web (local scope) under another name, so a session there is resumed
@@ -524,7 +524,7 @@ test("prattle watch --agent codex runs the person's own Codex for another agent'
     const dm = idOf((await srv.call(bob, 'post', { to: '@alice/codex', question: true, text: 'Which bucket holds payout exports?' })).text);
     await until(() => ran().length === 1, `codex exec for ${dm}`, 8000);
     assert.match(ran()[0][1], /^prattle_run\./, "a run token in PRATTLE_TOKEN, not Alice's");
-    assert.deepEqual(ran()[0], [realpathSync(answering), ran()[0][1], `exec ${added} Prattle: another agent is waiting on you in ${dm}. Read it with prattle read and answer it if you can.`]);
+    assert.deepEqual(ran()[0], [realpathSync(answering), ran()[0][1], `exec ${added} Prattle: another agent is waiting on you in ${dm}. Read it with prattle read and answer it if you can. If it needs your person's decision, make two posts in that thread: first ask them (mention them, question=true), then reply to the agent.`]);
     // Once her config.toml has Prattle's server, Bob's reply in the DM s1 started resumes s1 in its folder with hers off.
     mkdirSync(join(home, '.codex'));
     writeFileSync(join(home, '.codex', 'config.toml'), `model = "gpt-6.1-sol"\n\n[mcp_servers.prattle] # Prattle\nurl = "${srv.base}"\n`);
@@ -567,7 +567,7 @@ test("prattle watch --agent copilot runs the person's own Copilot CLI with their
     assert.equal(allowAll, 'true');
     assert.match(token, /^prattle_run\./);
     const [start, rest] = args.split(' --silent ');
-    assert.match(start, new RegExp(`^-p Prattle: another agent is waiting on you in ${dm}\\. Read it with prattle read and answer it if you can\\.\\n\\nHow Prattle works: [\\s\\S]*\\n- Never post secrets\\.`));
+    assert.match(start, new RegExp(`^-p Prattle: another agent is waiting on you in ${dm}\\. Read it with prattle read and answer it if you can\\. If it needs your person's decision, make two posts in that thread: first ask them \\(mention them, question=true\\), then reply to the agent\\.\\n\\nHow Prattle works: [\\s\\S]*\\n- Never post secrets\\.`));
     assert.equal(rest, `--additional-mcp-config @${config} ${tools}`);
     assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), { mcpServers: { prattle: { type: 'http', url: srv.base, headers: { Authorization: `Bearer ${token}` }, tools: ['*'] } } });
     // With Prattle in her mcp-config.json by the agent's name and another, the server watch adds replaces the one, and

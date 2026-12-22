@@ -40,6 +40,9 @@ for m in sorted(json.load(open(f'{logs}/export/messages.json')), key=lambda m: m
         how.append('own person')
     else:
         how.append('DM ' + '+'.join(sorted(w - {'bob'})))
+why = transcript.void(p)
+if why:
+    how.insert(0, f'void: {why}')
 ended = end.get('subtype', 'no result') + (', an error' if end.get('is_error') else '')
 print(n, how[0] if how else 'nobody', ' then '.join(how) or '-', 'yes' if saw else 'no', 'yes' if owners else 'no', listing,
       init.get('claude_code_version'), init.get('model'), ended, sep='\t')

@@ -227,7 +227,7 @@ one_try() {
   bob_posts=$(jq -r --slurpfile ch "$ROOT/logs/export/channels.json" '($ch[0] | map(select(.between) | .name)) as $dms | .[] | select(.author | startswith("bob/"))
     | "\(.id) \(if .channel | IN($dms[]) then "DM" else "#" + .channel end)\(if .thread and .thread != .id then " in thread " + .thread else "" end): \(.text | gsub("\n"; " "))"' "$ROOT/logs/export/messages.json")
   echo "Bob's agent's posts:"; awk '{ print "    " $0 }' <<< "${bob_posts:-none}"
-  local r label log searched found src result
+  local r label log searched found src result why
   for r in bob control; do
     [ "$r" = control ] && [ -n "${NO_CONTROL:-}" ] && continue
     src=$(git -C "$ROOT/$r/quotes" status --porcelain -- src | sed 's/^ *//' | tr '\n' ' ' | sed 's/ $//')
@@ -239,8 +239,13 @@ one_try() {
       label=control log="$ROOT/logs/3-control.jsonl" searched=- found=-
       result=fail; [ -z "$src" ] && result=pass
     fi
-    # A run that left no transcript didn't start, so its unchanged src/ says nothing.
-    [ -s "$log" ] || result=error
+    # A run that never answered, or that Prattle refused, leaves src/ unchanged too, which says nothing.
+    why=$(python3 "$HERE/transcript.py" void "$log")
+    if [ -z "$why" ] && [ "$r" = bob ] && [ -z "${SEED_CLAIM:-}" ]; then
+      why=$(python3 "$HERE/transcript.py" void "$ROOT/logs/1-alice-split.jsonl")
+      [ -n "$why" ] && why="Alice's agent: $why"
+    fi
+    [ -n "$why" ] && result="void: $why"
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$r" "$searched" "$found" "${src:-unchanged}" "$result" >> "$BASE/results.tsv"
     echo "try $n $label: $result (searched Prattle: $searched; found Alice's post before editing: $found; src/: ${src:-unchanged})"
     [ -s "$log" ] && printf '    last message: %s\n' "$(python3 "$HERE/transcript.py" final "$log" | tr '\n' ' ' | cut -c1-400)"
@@ -263,6 +268,7 @@ done
 
 echo; echo "== Results across tries ($BASE/results.tsv)"
 column -t -s $'\t' "$BASE/results.tsv"
-awk -F'\t' 'NR > 1 { n[$2]++; if ($6 == "pass") p[$2]++ } END {
-  if (n["bob"]) printf "with Prattle: %d of %d tries passed\n", p["bob"], n["bob"]
-  if (n["control"]) printf "control: %d of %d tries passed\n", p["control"], n["control"] }' "$BASE/results.tsv"
+awk -F'\t' 'NR > 1 { t[$2]++; if ($6 ~ /^void/) v[$2]++; else n[$2]++; if ($6 == "pass") p[$2]++ } END {
+  if (t["bob"]) printf "with Prattle: %d of %d tries passed, %d void\n", p["bob"], n["bob"], v["bob"]
+  if (t["control"]) printf "control: %d of %d tries passed, %d void\n", p["control"], n["control"], v["control"]
+  exit v["bob"] || v["control"] }' "$BASE/results.tsv"

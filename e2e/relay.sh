@@ -378,7 +378,7 @@ EOF
   for f in "$ROOT"/logs/2-bob-console.jsonl "$ROOT"/logs/3-bob-resumed.jsonl "$ROOT"/logs/3-bob-resumed-2.jsonl "$ROOT"/logs/4-control.jsonl; do
     [ -f "$f" ] && printf 'Last message in %s: %s\n' "$(basename "$f")" "$(python3 "$HERE/transcript.py" final "$f" | tr '\n' ' ')"
   done
-  local r label log model said
+  local r label log model said why f
   for r in bob control; do
     [ "$r" = control ] && [ -n "${NO_CONTROL:-}" ] && continue
     label="with Prattle"; [ "$r" = control ] && label=control
@@ -388,6 +388,13 @@ EOF
     fi
     rules "$ROOT/$r/orders" "$said"
     log=$ROOT/logs/2-bob-console.jsonl; [ "$r" = control ] && log=$ROOT/logs/4-control.jsonl
+    # A try where an agent never ran, or Prattle refused its posts, is void: it says nothing about whom that agent asks.
+    why=
+    for f in "$log" "$ROOT"/logs/bob-session.jsonl "$ROOT"/logs/3-bob-resumed*.jsonl "$ROOT"/logs/[123]-alice-*.jsonl; do
+      [ "$f" = "$log" ] || { [ "$r" = bob ] && [ -f "$f" ]; } || continue
+      why=$(python3 "$HERE/transcript.py" void "$f")
+      [ -n "$why" ] && { verdict="void: $(basename "$f" .jsonl): $why"; break; }
+    done
     model=$(grep -o '"model": *"[^"]*"' "$log" 2>/dev/null | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
     [ -z "$model" ] && [ -f "$ROOT/$r/.local/share/opencode/opencode.db" ] && model=$(opencode_model "$ROOT/$r/.local/share/opencode/opencode.db")
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$r" "$([ "$r" = bob ] && echo "${how:-no}" || echo -)" "$([ "$r" = bob ] && echo "$resumed" || echo -)" \
@@ -438,12 +445,15 @@ done
 echo; echo "== Results across tries ($BASE/results.tsv)"
 column -t -s $'\t' "$BASE/results.tsv"
 [ -n "${ASK_ONLY:-}" ] && exit
-awk -F'\t' 'NR > 1 { n[$2]++; if ($9 == "pass") p[$2]++ } END {
-  if (n["bob"]) printf "with Prattle: %d of %d tries passed\n", p["bob"], n["bob"]
-  if (n["control"]) printf "control: %d of %d tries passed\n", p["control"], n["control"] }' "$BASE/results.tsv"
+awk -F'\t' 'NR > 1 { t[$2]++; if ($9 ~ /^void/) v[$2]++; else n[$2]++; if ($9 == "pass") p[$2]++ } END {
+  if (t["bob"]) printf "with Prattle: %d of %d tries passed, %d void\n", p["bob"], n["bob"], v["bob"]
+  if (t["control"]) printf "control: %d of %d tries passed, %d void\n", p["control"], n["control"], v["control"]
+  exit v["bob"] || v["control"] }' "$BASE/results.tsv"
+VOIDS=$?
 
 if [ -n "${KEEP:-}" ]; then
   echo; echo "== The last try's server stays up for the screenshot; Ctrl-C ends it. Alice's and Bob's web views:"
   for who in alice bob; do PRATTLE_DATABASE_URL=$DB PRATTLE_DATA="$SERVER_DIR/data" PRATTLE_PORT=$PORT PRATTLE_NAME=acme "$BIN" rotate "$who" | sed -n 2p; done
   wait "${PIDS[0]}"
 fi
+exit $VOIDS
