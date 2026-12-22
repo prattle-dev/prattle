@@ -4,7 +4,7 @@
 # About 15 seconds a try, so a change to the AGENTS.md lines, the guide or a tool's description can be checked on
 # every model people use before it ships. The same text and client gave 20 of 20 on Claude Sonnet 5.5 on December 8,
 # 2026, and 0 of 5 two weeks later, so run it on the text that's live too, the same day.
-#   BOB_MODEL=claude-sonnet-5-6 [TRIES=20] [AT_ONCE=4] [NO_OWNERS=1] [PRATTLE_BIN=<server>] e2e/ask.sh [folder]
+#   BOB_MODEL=claude-sonnet-5-6 [TRIES=20] [AT_ONCE=4] [NO_OWNERS=1] [RULES_FROM=<file>] [PRATTLE_BIN=<server>] e2e/ask.sh [folder]
 # The folder (default ~/prattle-ask) gets one folder per try and results.tsv. MIN=<n> makes it fail below n.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"

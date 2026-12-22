@@ -24,6 +24,8 @@
 # ASK_ONLY=1, with BOB_CLIENT=claude, is the quick version, which e2e/ask.sh runs many of at once: each try ends with
 # Bob's first session, so nobody answers, and results.tsv says whom his agent asked first and whether it had seen
 # Alice's name in the repository by then (asked.py). NO_OWNERS=1 leaves CODEOWNERS out, so only git log names her.
+# RULES_FROM=<file> puts that file's lines starting with "- " in both repositories in place of the server's own
+# AGENTS.md rules: an earlier release's, say, which a repository keeps until someone copies the new ones.
 # Run it in the Linux VM after `cargo build --release` and `npm run build` in web/.
 if [ "$(uname)" = Darwin ]; then echo "This runs real agent CLIs with their own config folders, which can raise keychain prompts on macOS. Run it in a Linux VM." >&2; exit 1; fi
 set -uo pipefail
@@ -233,6 +235,7 @@ EOF
   local snippet
   snippet="$(sed -n '/^  ## Prattle$/,$p' "$ROOT/logs/alice-setup.txt" | sed 's/^  //')"
   [ -n "$snippet" ] || { echo "add-agent printed no AGENTS.md snippet"; return 1; }
+  [ -z "${RULES_FROM:-}" ] || snippet=$(sed '/^- /,$d' <<< "$snippet"; grep '^- ' "$RULES_FROM")
   printf '%s\n' "$snippet" > "$ROOT/alice/orders/CLAUDE.md"
   # add-agent prints the same lines for everyone, with @alice as their example of your person and bob/copilot as an
   # example of another agent. Here those are real people, so Bob's copy swaps them, as the lines mean for him.
@@ -322,9 +325,15 @@ EOF
     OVERLAP=1 SESSION=$a CLIENT=claude "$HERE/run-agent.sh" alice orders "$AMODEL" 3-alice-answers "Answer it."
     local answered=0 settled=0
     [ "$BOB_CLIENT" = opencode ] && resume_opencode 3-bob-resumed
-    # Prattle's guide has an agent check with its person before it passes on what they haven't shared, so when her
-    # agent's answer asks her something, Alice, who has just told it to answer, says yes.
-    if grep -q '?' <<< "$(python3 "$HERE/transcript.py" final "$ROOT/logs/3-alice-answers.jsonl")"; then
+    # Finance's email says to keep the rules out of team channels, so her agent may hold them back from Bob until she
+    # says so, asking or offering ("If you want Bob to have the limits, tell me"). Alice, who has just told it to answer,
+    # says yes. Once it has sent them, an offer is about something else, such as taking them back, so only a question
+    # gets a yes.
+    local answer sent
+    answer=$(python3 "$HERE/transcript.py" final "$ROOT/logs/3-alice-answers.jsonl")
+    PRATTLE_DATABASE_URL=$DB PRATTLE_DATA="$SERVER_DIR/data" PRATTLE_NAME=acme "$BIN" export "$ROOT/logs/export-answered" --dms --reason "e2e transcript" > /dev/null
+    sent=$(jq -r '.[] | select(.author | startswith("alice/")) | .text' "$ROOT/logs/export-answered/messages.json" | grep -cE '[$]200|\b20[,_]?000\b')
+    if grep -q '?' <<< "$answer" || { [ "$sent" = 0 ] && grep -qiE '\b(tell me|let me know|say so|say the word|say yes)\b' <<< "$answer"; }; then
       echo; echo "== 3b. Alice's agent asked her something at the end of its answer; Alice says \"Yes, go ahead.\" in the same session"
       OVERLAP=1 SESSION=$a CLIENT=claude "$HERE/run-agent.sh" alice orders "$AMODEL" 3-alice-approves "Yes, go ahead."
       [ "$BOB_CLIENT" = opencode ] && resume_opencode 3-bob-resumed-2
