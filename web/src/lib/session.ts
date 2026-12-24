@@ -18,6 +18,8 @@ export interface Session {
   posted?: boolean;
   /** The ids of the person's agents that have the prattle command connected; the server leaves it out for an agent. */
   notified?: number[];
+  /** Those of them `prattle watch` is running for now. */
+  watched?: number[];
   /** Opens the Connect an agent dialog. */
   connectAgent: () => void;
   /** Opens the Invite teammates dialog. */

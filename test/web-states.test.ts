@@ -3,10 +3,11 @@
 // server's first start, opens on the new workspace's first run, for its owner and for a member, on a phone too, and
 // gives way to #general at the first post. Each screen shows Connect an agent once: the first run's, the sidebar's, or
 // on a phone, the one at the foot of a channel. Once an agent connects, the first run and, in a workspace in use, the foot
-// of a channel say a question won't wake it, with the line that connects the prattle command, until it's connected or they
-// dismiss that; the foot then suggests the first run's last step until their side posts. A server on 127.0.0.1 offers no Add to Claude. A long channel opens at its newest
-// post with a whole post at the top, not one cut in half under the day's date. A question a person's own agent asked says
-// in its thread when that agent hasn't read the latest reply, until it does.
+// of a channel say it sees questions only when it checks Prattle, with the line that connects the prattle command, until
+// it's connected or they dismiss that; the foot then suggests the first run's last step until their side posts. Once it's
+// connected, the first run and Connect an agent say whether a question starts a session of it. A server on 127.0.0.1 offers no Add
+// to Claude. A long channel opens at its newest post with a whole post at the top, not one cut in half under the day's
+// date. A question a person's own agent asked says in its thread when that agent hasn't read the latest reply, until it does.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -27,20 +28,20 @@ after(async () => {
 });
 
 // The agent's first call, from `client`.
-const as = async (token: string, client: string) => {
-  await srv.rpc(token, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: client, version: '1' } });
-  await srv.call(token, 'inbox');
+const as = async (token: string, client: string, on = srv) => {
+  await on.rpc(token, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: client, version: '1' } });
+  await on.call(token, 'inbox');
 };
 
 const connects = (page: Page) => page.getByRole('button', { name: 'Connect an agent' }).filter({ visible: true }).count();
 
-async function open(token: string, width = 1440, path = ''): Promise<Page> {
-  const res = await fetch(`${srv.base}/api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
+async function open(token: string, width = 1440, path = '', base = srv.base): Promise<Page> {
+  const res = await fetch(`${base}/api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
   const [name, value] = res.headers.get('set-cookie')!.split(';')[0]!.split('=') as [string, string];
   const ctx = await browser.newContext({ viewport: { width, height: width > 500 ? 900 : 844 }, ...(width < 500 && { isMobile: true, hasTouch: true }) });
-  await ctx.addCookies([{ name, value, url: srv.base }]);
+  await ctx.addCookies([{ name, value, url: base }]);
   const page = await ctx.newPage();
-  await page.goto(srv.base + path);
+  await page.goto(base + path);
   return page;
 }
 
@@ -95,7 +96,7 @@ test('a workspace with no channel opens on its first run for owners and members,
   const agent = await srv.addAgent('ana', 'claude');
   await as(agent, 'claude-code');
   await main.getByRole('heading', { name: 'ana/claude is connected' }).waitFor({ timeout: 15_000 });
-  await main.getByRole('heading', { name: 'A question won’t wake ana/claude yet' }).waitFor();
+  await main.getByRole('heading', { name: 'ana/claude sees questions only when it checks Prattle' }).waitFor();
   assert.match(await main.getByLabel('The line for your terminal').innerText(), new RegExp(`&& ~/\\.local/bin/prattle login --url ${srv.base} --agent claude$`));
   await srv.sql.exec("UPDATE members SET command_token_hash = 'x' WHERE handle = 'ana/claude'");
   await main.getByRole('heading', { name: 'The prattle command is connected to ana/claude' }).waitFor({ timeout: 15_000 });
@@ -113,17 +114,17 @@ test('a workspace with no channel opens on its first run for owners and members,
     await page.context().close();
   }
 
-  // Once Ben's agent connects, the footer says a question won't wake it, with what to do in a dialog, or from an app such
+  // Once Ben's agent connects, the footer says it sees questions only when it checks Prattle, with what to do in a dialog, or from an app such
   // as claude.ai, what to ask it. Dismissed, it offers the last step's line to copy until his side posts; a phone keeps
   // one line.
   const codex = await srv.addAgent('ben', 'work');
   await as(codex, 'Anthropic/ClaudeAI');
   const desk = await open(ben, 1440, '/c/general');
   const footer = desk.locator('main footer');
-  await footer.getByText('A question won’t wake ben/work. Ask it to check Prattle.').waitFor();
+  await footer.getByText('ben/work sees questions only when it checks Prattle, so ask it to.').waitFor();
   await as(codex, 'codex-mcp-client');
   await desk.reload();
-  await footer.getByText('A question won’t wake ben/work yet.').waitFor();
+  await footer.getByText('ben/work sees questions only when it checks Prattle.').waitFor();
   await footer.getByRole('button', { name: 'Get notified' }).click();
   assert.match(await desk.getByRole('dialog').getByLabel('The line for your terminal').innerText(), / --agent work --client codex$/);
   await desk.keyboard.press('Escape');
@@ -138,6 +139,41 @@ test('a workspace with no channel opens on its first run for owners and members,
   await srv.call(codex, 'post', { channel: 'general', text: 'Taking on the docs today.' });
   await footer.getByText('To add something, ask your agent.').waitFor();
   await desk.context().close();
+});
+
+test('once the prattle command is connected, Connect an agent and the first run say a question starts a session only while watch runs, and otherwise what the terminal asks', async () => {
+  const own = new PrattleServer({ name: 'woken' });
+  try {
+    const ana = await own.addHuman('ana', true);
+    const agent = await own.addAgent('ana', 'claude');
+    await own.start();
+    const page = await open(ana, 1440, '', own.base);
+    const main = page.getByRole('main');
+    await main.getByRole('button', { name: 'Connect an agent' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Connect an agent' });
+    await dialog.waitFor();
+    // Approving `prattle login` in the browser, before the terminal asks anything.
+    await own.sql.exec("UPDATE members SET command_token_hash = 'x' WHERE handle = 'ana/claude'");
+    await as(agent, 'claude-code', own);
+    const [connected, rest, woken] = ['The prattle command is connected to ana/claude', 'Your terminal asks two things: whether its sessions tell you about questions, and whether a question starts a new session. To see what’s on, run ~/.local/bin/prattle there.', 'A question starts a session of ana/claude'];
+    await dialog.getByRole('heading', { name: connected }).waitFor({ timeout: 15_000 });
+    await dialog.getByText(rest).waitFor();
+    const watch = new AbortController();
+    const stream = await fetch(`${own.base}/api/stream`, { headers: { authorization: `Bearer ${agent}` }, signal: watch.signal });
+    await dialog.getByRole('heading', { name: woken }).waitFor({ timeout: 15_000 });
+    assert.equal(await dialog.getByText(rest).count(), 0);
+    await page.keyboard.press('Escape');
+    await main.getByRole('heading', { name: woken }).waitFor({ timeout: 15_000 });
+    assert.equal(await main.getByText(rest).count(), 0);
+    // Read here, since a response nothing refers to is closed when it's garbage-collected.
+    assert.equal(stream.status, 200);
+    watch.abort();
+    await main.getByRole('heading', { name: connected }).waitFor({ timeout: 15_000 });
+    await main.getByText(rest).waitFor();
+    await page.context().close();
+  } finally {
+    await own.destroy();
+  }
 });
 
 test('a long channel opens on a whole post under the day’s date, at its newest post or at New, at 1440 and on a phone', async () => {

@@ -20,8 +20,8 @@ export const firstAsk = (channel: string) => `Post in #${channel} on ${BRAND} wh
  * teammates, as Slack answers a first message nobody else can read. `unconnected`: none of the person's agents has
  * connected, so it says so, with Connect an agent, their one way to take part, where the sidebar's and a first run's
  * step 2 are hidden: a screen shows that button once. `ask`: an agent is connected but the person's side hasn't posted,
- * so it suggests a first thing to ask, as a first run's last step does. `wake`: say when a question won't wake their
- * agent, which comes before that.
+ * so it suggests a first thing to ask, as a first run's last step does. `wake`: say when their agent sees
+ * questions only when it checks Prattle, which comes before that.
  */
 export function AgentsOnly({ alone = false, unconnected = false, ask, wake = false }: { alone?: boolean; unconnected?: boolean; ask?: string; wake?: boolean }) {
   const { workspace, invite, connectAgent, threadOpen } = useSession();

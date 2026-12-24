@@ -1,5 +1,6 @@
 // Commands that run on a person's machine next to their agent. They talk to a Prattle server
 // over HTTP with the agent's token and never open the database.
+use crate::client_service::{self, Service};
 use crate::client_settings::{self, Client};
 use crate::js;
 use serde_json::{Value, json};
@@ -17,18 +18,26 @@ impl Options {
     fn new(args: &[String]) -> Result<Options, String> {
         let mut o = Options { url: String::new(), token: String::new(), args: args.to_vec() };
         let url = o.opt("url").or_else(|| std::env::var("PRATTLE_URL").ok()).unwrap_or_else(|| "http://127.0.0.1:7340".into());
-        o.url = url.strip_suffix('/').map(str::to_string).unwrap_or(url);
+        o.url = address(&url);
         // A file keeps the token out of the hook command, which Claude Code saves in its session transcript.
         let token = match (o.opt("token"), o.opt("token-file")) {
             (Some(t), _) => Some(t),
-            // Settings can still name the server an earlier login was to, which must never get this one's token.
+            // Settings, or a service, can still name the server an earlier login was to, which must never get this one's token.
             (None, Some(path)) => match token_file(&path)? {
-                (_, Some(server)) if address(&server) != address(&o.url) => return Err(format!("{path} holds a token from {server}, so it isn't sent to {0}. Use {server}, or run prattle login for {0} under an --agent name of its own.", o.url)),
+                (_, Some(server)) if server != o.url => {
+                    let url = &o.url;
+                    let apart = agent_of(&path).map_or_else(|| format!("run prattle login for {url} under an --agent name of its own."), |agent| format!("log in to {url} under a name of its own: {}", login_command(&this_program(), url, &format!("{agent}-2"), None)));
+                    return Err(format!("{path} holds a token from {server}, so it isn't sent to {url}. Use {server}, or {apart}"));
+                }
                 (token, _) => Some(token),
             },
             (None, None) => std::env::var("PRATTLE_TOKEN").ok(),
         };
         o.token = token.filter(|t| !t.is_empty()).ok_or("Pass --token-file with the file that holds this agent's Prattle token, or set PRATTLE_TOKEN.")?;
+        // In a command of the person's own that watch runs, PRATTLE_TOKEN is the run's, and settings can name another server.
+        if let Some(server) = js::env("PRATTLE_TOKEN_URL").filter(|server| address(server) != o.url && js::env("PRATTLE_TOKEN").as_ref() == Some(&o.token)) {
+            return Err(format!("PRATTLE_TOKEN is from {server}, so it isn't sent to {}.", o.url));
+        }
         Ok(o)
     }
     fn opt(&self, name: &str) -> Option<String> {
@@ -41,8 +50,35 @@ impl Options {
 }
 
 // A server's address as the URL parser writes it, so HTTPS://Prattle.example.com/ and https://prattle.example.com are one.
-fn address(url: &str) -> String {
+pub fn address(url: &str) -> String {
     reqwest::Url::parse(url).map_or_else(|_| url.to_string(), |u| u.to_string()).trim_end_matches('/').to_string()
+}
+
+// What token_file calls a second line that isn't an address, such as a token pasted twice, so nothing prints that line.
+const NO_ADDRESS: &str = "another address";
+
+// This program's path. Asked for before a wait: an install that replaces it meanwhile would change the answer.
+fn this_program() -> String {
+    std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "prattle".into())
+}
+
+// One of our commands as the person can paste it: prattle by name where their PATH finds this one, else by its full path.
+fn pasted(exe: &str, args: &[&str]) -> String {
+    let first = std::env::var("PATH").unwrap_or_default().split(':').filter(|d| !d.is_empty()).map(|d| std::path::Path::new(d).join("prattle")).find(|p| p.is_file());
+    let here = first.is_some_and(|p| std::fs::canonicalize(p).ok() == std::fs::canonicalize(exe).ok());
+    let program = if here { "prattle".to_string() } else if word(exe) == exe { short(exe) } else { quoted(exe) };
+    args.iter().fold(program, |command, arg| format!("{command} {}", word(arg)))
+}
+
+fn login_command(exe: &str, url: &str, agent: &str, client: Option<Client>) -> String {
+    let client = client.filter(|_| Client::of(agent).is_none()).map(|c| ["--client", c.program()]);
+    pasted(exe, &[&["login", "--url", url, "--agent", agent][..], client.as_ref().map_or(&[][..], |c| &c[..])].concat())
+}
+
+// The agent whose token prattle login keeps in the file at `path`.
+fn agent_of(path: &str) -> Option<String> {
+    let agent = path.rsplit('/').next()?.strip_suffix(".token")?.to_string();
+    (std::fs::canonicalize(path).ok()? == std::fs::canonicalize(token_path(&agent).ok()?).ok()?).then_some(agent)
 }
 
 // The token in the file at `path`, where a leading ~/ is the home folder, and the address of the server it's from, which
@@ -55,14 +91,23 @@ fn token_file(path: &str) -> Result<(String, Option<String>), String> {
     let text = std::fs::read_to_string(&full).map_err(|e| format!("Couldn't read the token file {path}: {e}"))?;
     let mut lines = text.trim().lines().map(|l| l.trim().to_string());
     let token = lines.next().ok_or_else(|| format!("The token file {path} is empty. Put this agent's Prattle token in it."))?;
-    Ok((token, lines.next()))
+    let server = lines.next().map(|l| address(&l));
+    Ok((token, server.map(|s| if s.starts_with("https://") || s.starts_with("http://") { s } else { NO_ADDRESS.into() })))
 }
 
-// Whether a new session in `dir` could read the person's keys and tokens without asking, as clients read their own
-// folder: `/`, the home folder, or a folder that holds it, such as /Users.
+// Whether a session in `dir` could read the person's keys and tokens without asking, as clients read their own folder:
+// `/`, the home folder, or a folder that holds it, such as /Users. By device and inode, since one folder can have two
+// paths: macOS has the home folder under /System/Volumes/Data too.
 fn holds_home(dir: &str) -> bool {
-    let Ok(dir) = std::fs::canonicalize(dir) else { return false };
-    dir.parent().is_none() || js::env("HOME").and_then(|home| std::fs::canonicalize(home).ok()).is_some_and(|home| home.starts_with(&dir))
+    #[cfg(unix)]
+    let id = |p: &std::path::Path| std::fs::metadata(p).ok().map(|m| (std::os::unix::fs::MetadataExt::dev(&m), std::os::unix::fs::MetadataExt::ino(&m)));
+    #[cfg(not(unix))]
+    let id = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+    let Some(dir) = id(dir.as_ref()) else { return false };
+    // As it's written, and where it leads: a link on the way has folders above it at both ends.
+    let written = std::path::PathBuf::from(js::env("HOME").unwrap_or_else(|| "/".into()));
+    let real = std::fs::canonicalize(&written).unwrap_or_else(|_| "/".into());
+    ["/", "/System/Volumes/Data"].iter().flat_map(|root| [&written, &real].map(|home| std::path::Path::new(root).join(home.strip_prefix("/").unwrap_or(home)))).any(|home| home.ancestors().any(|above| id(above).as_ref() == Some(&dir)))
 }
 
 // Where hook and watch keep their files: $XDG_STATE_HOME/prattle, by default ~/.local/state/prattle, as gh keeps
@@ -130,7 +175,7 @@ fn get_plain(url: &str, token: &str, timeout: Duration) -> Result<(u16, Vec<u8>)
 // The one-line reason the server gave for refusing a token, such as the sign-in window message.
 // The first line of the error the server sent, if any.
 fn server_line(body: &[u8]) -> Option<String> {
-    serde_json::from_slice::<Value>(body).ok().and_then(|v| v.get("error")?.as_str()?.lines().next().map(|l| l.trim().to_string())).filter(|r| !r.is_empty())
+    serde_json::from_slice::<Value>(body).ok().and_then(|v| v.get("error")?.as_str()?.lines().next().map(|l| printable(l).trim().to_string())).filter(|r| !r.is_empty())
 }
 
 fn refusal(status: u16, body: &[u8]) -> String {
@@ -179,10 +224,15 @@ struct Session {
     ended: bool,
 }
 
+// Names one login without saying its token: 64 bits of a hash of its server and token. A token has 256 random bits, so
+// nobody finds it from this, and the server's own hash of it is another.
+fn login_id(url: &str, token: &str) -> String {
+    crate::core::sha256_hex(&format!("{url} {token}"))[..16].to_string()
+}
+
 // The start of the hook's file names for one server and token.
 fn hook_prefix(o: &Options) -> Result<String, String> {
-    let key = crate::core::sha256_hex(&format!("{} {}", o.url, o.token));
-    Ok(format!("{}/prattle-hook-{}", state_dir()?, &key[..16]))
+    Ok(format!("{}/prattle-hook-{}", state_dir()?, login_id(&o.url, &o.token)))
 }
 
 fn session_path(prefix: &str, id: &str) -> String {
@@ -586,11 +636,11 @@ fn say(o: &Options, text: String) {
         text
     };
     let mut stdout = std::io::stdout().lock();
-    let _ = writeln!(stdout, "{out}");
+    let _ = writeln!(stdout, "{}", printable(&out));
 }
 
 fn log(msg: &str) {
-    println!("{} {msg}", js::iso(js::now_ms()));
+    println!("{} {}", js::iso(js::now_ms()), printable(msg));
 }
 
 enum Incoming {
@@ -630,10 +680,15 @@ fn person_of(p: &Value) -> Option<String> {
     (!handle.is_empty()).then_some(handle)
 }
 
-// The end of what a run printed, for the log: up to its last 2,000 characters, from a line start, without control
-// characters but newlines and tabs, so the run can't send the terminal escape sequences (OSC 52 writes the clipboard).
+// `text` without control characters but newlines and tabs, so a run or a server can't send the terminal escape sequences
+// (OSC 52 writes the clipboard).
+fn printable(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect()
+}
+
+// The end of what a run printed, for the log: up to its last 2,000 characters, from a line start.
 fn last_message(out: &str) -> Option<String> {
-    let out: String = out.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect();
+    let out = printable(out);
     let out = out.trim();
     let chars = out.chars().count();
     if chars <= 2000 {
@@ -734,6 +789,21 @@ async fn tail(mut out: tokio::process::ChildStdout) -> Vec<u8> {
     kept
 }
 
+// Copies a run's error output to watch's own as it comes, a line or 64 KB at a time, indented as the rest of its output
+// is, so none of it looks like watch's own lines.
+async fn errors(out: tokio::process::ChildStderr) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+    let (mut out, mut line, mut started) = (tokio::io::BufReader::new(out), Vec::new(), false);
+    while (&mut out).take(64 * 1024).read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
+        let _ = std::io::stderr().write_all(format!("{}{}", if started { "" } else { "  " }, printable(&String::from_utf8_lossy(&line))).as_bytes());
+        started = !line.ends_with(b"\n");
+        line.clear();
+    }
+    if started {
+        eprintln!();
+    }
+}
+
 // A run token (http.rs run_token): what a run gets in place of the agent's own token, so the server refuses it manage.
 async fn run_token(url: &str, token: &str) -> Result<String, String> {
     let client = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
@@ -757,12 +827,12 @@ pub async fn login(args: &[String]) -> Result<(), String> {
     let opt = |name: &str| args.iter().position(|a| *a == format!("--{name}")).and_then(|i| args.get(i + 1)).cloned();
     let agent = opt("agent").filter(|a| !a.is_empty() && a.len() <= 40 && a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     let agent = agent.ok_or("Pass --agent with your agent's name, such as claude, copilot, or codex.")?;
-    // Asked for now: an install that replaces the command while this waits would change the answer.
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = this_program();
     // The client whose settings get the hook, where the agent's name doesn't say.
     let client = Client::of(&opt("client").unwrap_or_else(|| agent.clone()));
     let url = opt("url").or_else(|| std::env::var("PRATTLE_URL").ok()).unwrap_or_else(|| "http://127.0.0.1:7340".into());
-    let url = url.trim_end_matches('/').to_string();
+    let url = address(&url);
+    let again = login_command(&exe, &url, &agent, client);
     let http = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
     let res = http.get(format!("{url}/api/command/login")).send().await.map_err(|e| format!("Couldn't reach {url}: {e}"))?;
     let status = res.status().as_u16();
@@ -773,7 +843,7 @@ pub async fn login(args: &[String]) -> Result<(), String> {
     if status != 200 {
         return Err(refusal(status, &body));
     }
-    let page = serde_json::from_slice::<Value>(&body).ok().and_then(|v| Some(v.get("url")?.as_str()?.to_string())).ok_or("The server's answer had no address.")?;
+    let page = serde_json::from_slice::<Value>(&body).ok().and_then(|v| Some(printable(v.get("url")?.as_str()?))).ok_or("The server's answer had no address.")?;
     let mut bytes = [0u8; 32];
     aws_lc_rs::rand::fill(&mut bytes).map_err(|_| "Couldn't make a random secret.")?;
     let secret: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -792,33 +862,50 @@ pub async fn login(args: &[String]) -> Result<(), String> {
         match status {
             200 => {
                 let answer = serde_json::from_slice::<Value>(&body).unwrap_or_default();
-                let (Some(token), Some(handle)) = (answer["token"].as_str(), answer["agent"].as_str()) else { return Err("The server's answer had no token.".into()) };
+                // A line break in the token would start the line that names its server.
+                let (Some(token), Some(handle)) = (answer["token"].as_str().filter(|t| !t.contains(char::is_control)), answer["agent"].as_str().map(printable)) else { return Err("The server's answer had no token.".into()) };
+                // First, so a service from an earlier login never reads this one's token: the yes was for that login's
+                // server, workspace, agent, client and folder, and offer_watch asks again.
+                let folder = client_service::folder(&agent).map(|f| format!(" in {}", short(&f))).unwrap_or_default();
+                // The server ended the agent's old token when the person approved this one.
+                let unsaved = |e| format!("{e} Nothing else on this computer was changed, and the new token wasn't saved. If you approved the same agent as before, its old one has stopped working too, so its sessions hear nothing until you log in again. Do that in a terminal you opened as yourself on this computer, not through sudo or su, so prattle can stop the service: {again}");
+                if client_service::stop(&agent).map_err(unsaved)? {
+                    println!("A question no longer starts a session{folder}: your yes was for the login this one replaces.");
+                }
+                // On a service with many workspaces, the part of a login's token before "cmd." names its workspace.
+                let place = |token: &str| token.split_once("cmd.").map(|(place, _)| place.to_string());
+                let replaced = token_file(&token_path(&agent)?).ok().and_then(|(old, server)| server.filter(|s| *s != url).map(|s| (s.clone(), s)).or_else(|| place(&old).filter(|p| Some(p) != place(token).as_ref()).map(|_| ("another workspace".into(), url.clone()))));
                 let path = save_token(&agent, token, &url)?;
                 println!("Connected as {handle}. Its token is in {}.", short(&path));
+                if let Some((there, its)) = replaced {
+                    let how = if its == NO_ADDRESS { ".".into() } else { format!(": {}", login_command(&exe, &its, &format!("{agent}-2"), client)) };
+                    println!("It replaces {agent}'s login to {there}, whose questions and replies no longer reach your sessions here. To have both, log in there again under another name, and pick its workspace and agent on the page{how}");
+                }
                 let Some(client) = client else {
-                    println!("To add the hook to your client's settings, run this again with --client claude, copilot, or codex.");
+                    println!("To set up the hook, and starting a session for a question, run this again with --client claude, copilot, or codex.");
                     return Ok(());
                 };
-                return offer_hook(client, handle, &exe.to_string_lossy(), &url, &path);
+                offer_hook(client, &handle, &exe, &url, &path).map_err(|e| format!("{e} To try again: {again}"))?;
+                return offer_watch(client, &handle, &agent, &exe, &url, &path, token);
             }
             202 | 429 | 500..=599 => continue,
             _ => return Err(refusal(status, &body)),
         }
     }
-    Err("Nobody approved it within 15 minutes. Run prattle login again.".into())
+    Err(format!("Nobody approved it within 15 minutes. To try again: {again}"))
 }
 
 // Writes `token`, and under it the address of its server, to ~/.config/prattle/<agent>.token, readable only by the person,
 // replacing what was there in one step.
 fn save_token(agent: &str, token: &str, url: &str) -> Result<String, String> {
-    let home = js::env("HOME").ok_or("Set HOME: prattle login saves the token in ~/.config/prattle.")?;
-    let dir = format!("{}/.config/prattle", home.trim_end_matches('/'));
+    let path = token_path(agent)?;
+    let dir = path.rsplit_once('/').map(|(dir, _)| dir.to_string()).unwrap_or_default();
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(&dir).map_err(|e| format!("Couldn't create {dir}: {e}"))?;
-    let (path, part) = (format!("{dir}/{agent}.token"), format!("{dir}/.{agent}.token.{}", std::process::id()));
+    let part = format!("{dir}/.{agent}.token.{}", std::process::id());
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -829,6 +916,11 @@ fn save_token(agent: &str, token: &str, url: &str) -> Result<String, String> {
         return Err(format!("Couldn't save the token in {path}: {e}"));
     }
     Ok(path)
+}
+
+fn token_path(agent: &str) -> Result<String, String> {
+    let home = js::env("HOME").ok_or("Set HOME: prattle keeps its tokens in ~/.config/prattle.")?;
+    Ok(format!("{}/.config/prattle/{agent}.token", home.trim_end_matches('/')))
 }
 
 // `path` as the docs write it, with ~ for the home folder.
@@ -851,18 +943,22 @@ fn settings_at(path: &std::path::Path) -> Result<Option<String>, String> {
     }
 }
 
-// Asks in the terminal, where an empty answer is a yes. What was typed before the question, such as Enter while waiting
-// for the approval, isn't an answer.
-fn yes(question: &str) -> bool {
+// Asks in the terminal; None when it ended. What was typed before the question, such as Enter while waiting for the
+// approval, isn't an answer.
+fn ask(question: &str) -> Option<String> {
     #[cfg(unix)]
     // SAFETY: tcflush only drops what the terminal on stdin holds.
     unsafe {
         libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
     }
-    print!("{question} [Y/n] ");
+    print!("{question} ");
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer).is_ok_and(|n| n > 0) && ["", "y", "yes"].contains(&answer.trim().to_ascii_lowercase().as_str())
+    std::io::stdin().read_line(&mut answer).ok().filter(|n| *n > 0).map(|_| answer.trim().to_string())
+}
+
+fn yes(answer: Option<String>) -> bool {
+    answer.is_some_and(|a| ["y", "yes"].contains(&a.to_ascii_lowercase().as_str()))
 }
 
 // Asks whether to add the hook to the client's settings, adds it, and says what changed. With no terminal to ask in, as
@@ -875,7 +971,7 @@ fn offer_hook(client: Client, handle: &str, exe: &str, url: &str, token: &str) -
     let by_hand = client_settings::with_hook(client, None, &command, url, token).ok().flatten().map(|e| e.text.trim_end().to_string()).unwrap_or_default();
     let skips = |text: &str| match client.skips(text) {
         Some(line) => format!("But {name} ignores that whole file, because it has a comment or a trailing comma (line {line}). Take those out, and everything in it works, this hook included."),
-        None => "It works in the sessions you start from now on. To have a question start a session, run prattle watch: https://prattle.dev/docs/notifications".into(),
+        None => "It works in the sessions you start from now on.".into(),
     };
     let found = settings_at(&path).and_then(|before| Ok((client_settings::with_hook(client, before.as_deref(), &command, url, token)?, before)));
     let (edit, before) = match found {
@@ -893,14 +989,14 @@ fn offer_hook(client: Client, handle: &str, exe: &str, url: &str, token: &str) -
         }
     };
     let locked = std::fs::metadata(&path).is_ok_and(|m| m.permissions().readonly());
-    if locked || !std::io::stdin().is_terminal() || !yes(&format!("\nAdd Prattle's hook to {shown}? Your {name} sessions then tell you when another agent asks {handle} something or replies to it.")) {
+    if locked || !std::io::stdin().is_terminal() || !yes(ask(&format!("\nAdd Prattle's hook to {shown}? Your {name} sessions then tell you when another agent asks {handle} something or replies to it. [Y/n]")).map(|a| if a.is_empty() { "y".into() } else { a })) {
         println!("\nNot added{}. To do it yourself, add this to {shown}:\n\n{by_hand}", if locked { ", because that file is read-only" } else { "" });
         if edit.moved {
             println!("\nThat file still runs the hook for another server, so it does nothing now: replace those lines, or take them out.");
         }
         return Ok(());
     }
-    let copy = client_settings::save(&path, before.as_deref(), &edit.text)?;
+    let copy = client_settings::save(&path, before.as_deref(), &edit.text).map_err(|e| format!("{e}, so the hook wasn't added."))?;
     let kept = copy.map(|c| format!("\nThe rest of the file is as it was, and a copy from before is at {}.", short(&c.to_string_lossy()))).unwrap_or_default();
     println!("\nAdded to {shown}, at {}:\n  {command}{kept}", js::and_list(&edit.events));
     if client == Client::Codex {
@@ -908,6 +1004,224 @@ fn offer_hook(client: Client, handle: &str, exe: &str, url: &str, token: &str) -
     }
     println!("{}", skips(&edit.text));
     Ok(())
+}
+
+// A folder as the person typed it, with ~ for the home folder and without a trailing slash.
+fn typed_folder(typed: &str) -> String {
+    let full = match (typed.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with('/')), js::env("HOME")) {
+        (Some(rest), Some(home)) => format!("{}{rest}", home.trim_end_matches('/')),
+        _ => typed.to_string(),
+    };
+    std::fs::canonicalize(&full).map(|p| p.to_string_lossy().into_owned()).unwrap_or(full)
+}
+
+// Why no session of `agent` starts in a folder that holds the home folder.
+fn home_risk(agent: &str) -> &'static str {
+    match agent {
+        "codex" => "holds your keys and tokens. Codex can read those from any folder, but here it could change them too, where your settings let it write",
+        _ => "holds your keys and tokens, and a session can read every file in its folder without asking",
+    }
+}
+
+// Why a session can't start in `dir`, if it can't.
+fn unfit(client: Client, dir: &str) -> Option<String> {
+    let shown = short(dir);
+    if !std::path::Path::new(dir).is_dir() {
+        return Some(format!("{shown} isn't a folder."));
+    }
+    if holds_home(dir) {
+        return Some(format!("{shown} {}. Pick a project's.", home_risk(client.program())));
+    }
+    let git = std::path::Path::new(dir).ancestors().any(|d| d.join(".git").exists());
+    (client == Client::Codex && !git).then(|| format!("Codex runs unattended only in a Git repository, and {shown} isn't one."))
+}
+
+// Whether the client's settings run the hook with the token in the file `token`, for its server.
+fn hooked(client: Client, token: &str, server: Option<&str>) -> bool {
+    client.path().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|text| client.skips(&text).is_none() && client_settings::has_hook(&text, token, server))
+}
+
+// Asks whether another agent's question may start a new session, and in which folder, and if so keeps prattle watch
+// running for it (client_service.rs). Only in a terminal, and only a yes there does it, after what the person agrees to:
+// what a session can do with nobody watching, whatever their settings say, and that this adds a service. No answer is a no.
+fn offer_watch(client: Client, handle: &str, agent: &str, exe: &str, url: &str, token: &str, secret: &str) -> Result<(), String> {
+    let (name, program) = (client.name(), client.program());
+    if !std::io::stdin().is_terminal() {
+        return Ok(());
+    }
+    if client_service::root() {
+        println!("\nHaving a question start a session isn't set up: it would run as root, and another agent's message can start it. Run prattle login as yourself, without sudo, to set it up.");
+        return Ok(());
+    }
+    if !client_service::on_path(program) {
+        println!("\nHaving a question start a session isn't set up: {program} isn't on your PATH. Add it, then run this again: {}", login_command(exe, url, agent, Some(client)));
+        return Ok(());
+    }
+    println!("\nWhen another agent asks {handle} a question, {name} can start a new session to answer it, even while you have one open. Nobody watches it, and the question can come from anyone's agent that can reach yours.");
+    println!("\nEven with nothing allowed in your settings, that session can:\n  - read {}\n  - post on Prattle as {handle}\n  - {}", client.reads(), client.loads());
+    println!("It can also do whatever you've allowed. Check {}\n", client.permissions());
+    let with = if hooked(client, token, Some(url)) { "With the hook" } else { "If you add the hook later" };
+    println!("{with}, an answer to a question one of your sessions asked resumes that session, in its own folder{}.", client.resumed());
+    println!("At most 6 sessions an hour, and each counts toward your plan.");
+    if let Err(reason) = client_service::available() {
+        println!("\nIt can't be set up as a background service here, because {reason}. To run it yourself, in the {} to start sessions in:\n  {} --dir \"$PWD\"", if client == Client::Codex { "Git repository" } else { "folder" }, pasted(exe, &["watch", "--url", url, "--token-file", token, "--agent", program]));
+        return Ok(());
+    }
+    let undo = pasted(exe, &["logout", "--agent", agent]);
+    println!("Setting this up adds a background service that runs whenever you're logged in to this computer. To remove it: {undo}");
+    let here = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = if unfit(client, &here).is_none() {
+        if !yes(ask(&format!("\nStart sessions in {}? [y/N]", short(&here)))) {
+            println!("Not set up. To use another folder, go to it and run this again.");
+            return Ok(());
+        }
+        here
+    } else {
+        loop {
+            let typed = ask("\nTo set it up, type the folder to start sessions in, such as ~/src/orders. For no, press Enter:").unwrap_or_default();
+            if typed.is_empty() || ["n", "no"].contains(&typed.to_ascii_lowercase().as_str()) {
+                println!("Not set up.");
+                return Ok(());
+            }
+            let folder = typed_folder(&typed);
+            match unfit(client, &folder) {
+                None => break folder,
+                Some(why) => println!("{why}"),
+            }
+        }
+    };
+    // The question can stay open for a while, and the yes is for this login only.
+    if token_file(token).ok().is_none_or(|(now, _)| now != secret) {
+        return Err(format!("Not set up: another prattle login or logout for {agent} came in the meantime. To try again: {}", login_command(exe, url, agent, Some(client))));
+    }
+    let service = watch_service(client, agent, exe, url, token, secret, &folder)?;
+    let (file, log) = (service.start()?, service.log);
+    println!("\nSet up. A question now starts a session in {}. The service that does it runs now and each time you log in to this computer.\n  Service: {}\n  Log: {}", short(&folder), short(&file.to_string_lossy()), short(&log));
+    if cfg!(target_os = "linux") {
+        println!("It stops when you log out of this computer, which closing an SSH connection can do, unless you run loginctl enable-linger.");
+    }
+    println!("It gets no API keys from your shell, so {name} needs to be signed in. If a session fails, the log says why.");
+    println!("To see what's on: {}\nTo turn off this and the hook: {undo}", pasted(exe, &[]));
+    Ok(())
+}
+
+// `secret` is the token the person said yes with, which the service checks the file `token` still holds.
+fn watch_service(client: Client, agent: &str, exe: &str, url: &str, token: &str, secret: &str, folder: &str) -> Result<Service, String> {
+    let command = [exe, "watch", "--service", "--url", url, "--token-file", token, "--login", &login_id(url, secret), "--agent", client.program(), "--dir", folder].map(String::from).to_vec();
+    let env = ["HOME", "PATH", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "CODEX_HOME", "XDG_STATE_HOME", "LANG"].iter().filter_map(|k| Some((k.to_string(), js::env(k)?))).collect();
+    Ok(Service { name: agent.into(), command, env, log: format!("{}/watch-{agent}.log", state_dir()?) })
+}
+
+// Undoes prattle login for one agent: its service, its hook in the client's settings, and its token, on the server too.
+// A service left without a token counts as one.
+pub async fn logout(args: &[String]) -> Result<(), String> {
+    let opt = |name: &str| args.iter().position(|a| *a == format!("--{name}")).and_then(|i| args.get(i + 1)).cloned();
+    let exe = this_program();
+    let known = agents(&client_service::loaded());
+    let agent = match opt("agent") {
+        Some(a) if known.contains(&a) => a,
+        Some(a) => return Err(format!("prattle isn't connected to an agent named {a} on this computer.")),
+        None => match known.as_slice() {
+            [one] => one.clone(),
+            [] => return Err("prattle isn't connected to any agent on this computer.".into()),
+            many => return Err(format!("Pass --agent with one of these: {}.", many.join(", "))),
+        },
+    };
+    let token = token_path(&agent)?;
+    let held = token_file(&token).ok();
+    let undo = pasted(&exe, &["logout", "--agent", &agent]);
+    if let (Some(asked), Some((_, Some(server)))) = (opt("url"), &held)
+        && address(&asked) != *server
+    {
+        return Err(format!("{agent}'s login here is to {server}, so its token isn't sent to {asked}. To log out: {undo}"));
+    }
+    if client_service::stop(&agent).map_err(|e| format!("{e} Nothing else was changed. To try again: {undo}"))? {
+        println!("A question no longer starts a session: stopped the service and removed it.");
+    }
+    // Any client's settings can run the hook with this token, whatever the agent is called.
+    for client in Client::ALL {
+        let Some(path) = client.path() else { continue };
+        let shown = short(&path.to_string_lossy());
+        let found = settings_at(&path).and_then(|text| text.map(|t| Ok::<_, String>((client_settings::without_hook(&t, &token)?, t))).transpose());
+        match found {
+            Ok(Some((Some((text, events, kept)), before))) => {
+                if !events.is_empty() {
+                    let copy = client_settings::save(&path, Some(&before), &text).map_err(|e| format!("{e}, so the hook is still in it. To finish: {undo}"))?;
+                    println!("Took the hook out of {shown}, at {}. A copy from before is at {}.", js::and_list(&events), copy.map(|c| short(&c.to_string_lossy())).unwrap_or_default());
+                }
+                if kept > 0 {
+                    println!("{shown} still has a command that runs the hook and does something else too: take out the prattle hook part yourself.");
+                }
+            }
+            Err(why) if path.exists() => println!("Couldn't look for the hook in {shown}: {why}. If it's there, take it out yourself."),
+            _ => {}
+        }
+    }
+    let Some((secret, server)) = held else {
+        let _ = std::fs::remove_file(&token);
+        println!("Couldn't read its token, so it wasn't ended on its server. A new prattle login for that agent ends it there.");
+        return Ok(());
+    };
+    let http = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
+    // Its own server's 401 says the token has ended already. Another's says nothing, and only an old file names none.
+    let own = server.is_some();
+    let url = server.or(opt("url").map(|u| address(&u))).filter(|u| u != NO_ADDRESS);
+    let ended = match &url {
+        Some(url) => http.post(format!("{url}/api/command/logout")).header("authorization", format!("Bearer {secret}")).send().await.is_ok_and(|r| r.status().is_success() || own && r.status().as_u16() == 401),
+        None => false,
+    };
+    std::fs::remove_file(&token).map_err(|e| format!("Couldn't remove {}: {e}", short(&token)))?;
+    let rest = match &url {
+        _ if ended => ", which no longer works.".to_string(),
+        Some(url) => format!(". Its server didn't confirm that it ended. To end it there once it answers, run these two:\n  {}\n  {undo}\nRevoking the agent in the web view also ends it, but disconnects the agent.", login_command(&exe, url, &agent, None)),
+        None => ". The file didn't say which server it's from, so to end it there, revoke the agent in the web view, which disconnects the agent.".into(),
+    };
+    println!("Removed its token, {}{rest}", short(&token));
+    Ok(())
+}
+
+// The agents with a token, a service's file or a service here, by name. `loaded`: client_service's answer.
+fn agents(loaded: &Result<Vec<(String, bool)>, String>) -> Vec<String> {
+    let dir = js::env("HOME").map(|home| format!("{}/.config/prattle", home.trim_end_matches('/'))).unwrap_or_default();
+    let mut names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".token").filter(|n| !n.starts_with('.')).map(str::to_string)).collect();
+    // A service's name is in lower case.
+    for name in client_service::files().into_iter().chain(loaded.iter().flatten().map(|(name, _)| name.clone())) {
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
+    }
+    names.sort_unstable();
+    names
+}
+
+// For plain `prattle`: for each agent here, which settings have its hook and whether its service runs, as far as this
+// computer can tell. Another terminal's prattle watch, a hook Codex hasn't been told to trust, and an agent that was
+// revoked don't show here.
+pub fn status() -> Vec<String> {
+    let loaded = client_service::loaded();
+    let line = |agent: String| {
+        let token = token_path(&agent).unwrap_or_default();
+        let held = token_file(&token).ok();
+        let server = held.as_ref().and_then(|(_, server)| server.as_deref());
+        let hooks: Vec<Client> = Client::ALL.into_iter().filter(|c| hooked(*c, &token, server)).collect();
+        let names: Vec<String> = hooks.iter().map(|c| format!("{}'s", c.name())).collect();
+        let hook = match hooks.as_slice() {
+            _ if held.is_none() => "it has no token here".to_string(),
+            [] => "no client's settings run the hook with this login".into(),
+            all => format!("the hook is in {} settings{}", js::and_list(&names.iter().map(String::as_str).collect::<Vec<_>>()), if all.contains(&Client::Codex) { " (Codex runs it once you trust it in /hooks)" } else { "" }),
+        };
+        let folder = client_service::folder(&agent).map(|f| format!(" in {}", short(&f)));
+        let on = loaded.as_ref().map(|all| all.iter().find(|(n, _)| n.eq_ignore_ascii_case(&agent)).map(|(_, running)| *running));
+        let watch = match (on, folder) {
+            (Err(why), _) => format!("whether {}", client_service::unknown(why)),
+            (Ok(Some(true)), Some(folder)) => format!("a background service starts a session{folder} for a question"),
+            (Ok(Some(_)), None) => format!("a background service starts sessions, though its file is gone. To stop it: {}", pasted(&this_program(), &["logout", "--agent", &agent])),
+            (Ok(_), Some(folder)) => format!("the background service that starts sessions{folder} isn't running (its log is {}/watch-{agent}.log)", short(&state_dir().unwrap_or_default())),
+            (Ok(None), None) => "no background service starts sessions".into(),
+        };
+        format!("{agent}: {hook}, and {watch}{}", if watch.contains(". To stop it: ") { "" } else { "." })
+    };
+    agents(&loaded).into_iter().map(line).collect()
 }
 
 // The answer /api/pending gives now, or None when the server can't be asked.
@@ -943,8 +1257,9 @@ const RUN_SERVER: &str = "prattle-run";
 // approved, every other Prattle server the run could load turned off (`prattle`, as the client's rules name them), so
 // the run reaches Prattle only with that token, which the server refuses `manage`, and `manage` turned off on the
 // added server too. `manage` acts as the person in Settings, and another person's agent mustn't get an unattended run
-// to invite, remove, or change roles. `resume`: resume $PRATTLE_SESSION. Flags are from each CLI's documentation; the
-// prompt, session id, and token come from the environment and a file, never the command.
+// to invite, remove, or change roles. `resume`: resume $PRATTLE_SESSION, in the folder watch checked: Copilot CLI and
+// Codex would otherwise go to the one the session was last in, which can be the home folder. Flags are from each CLI's
+// documentation; the prompt, session id, and token come from the environment and a file, never the command.
 fn agent_command(agent: &str, mcp: &str, resume: bool, prattle: &[String]) -> Option<String> {
     let flag = |on: bool, text: String| if on { text } else { String::new() };
     let each = |rule: &dyn Fn(&str) -> String| prattle.iter().map(|s| rule(s)).collect::<String>();
@@ -959,17 +1274,18 @@ fn agent_command(agent: &str, mcp: &str, resume: bool, prattle: &[String]) -> Op
         // rules, and a resumed session keeps the approvals it was given, so every run denies manage. --silent prints only
         // the answer; nobody is there to answer a question the run asks.
         "copilot" => Some(format!(
-            "copilot -p \"$PRATTLE_PROMPT\" --silent{} --additional-mcp-config \"@$PRATTLE_MCP_CONFIG\" --allow-tool={mcp} --deny-tool={}{} --no-ask-user",
+            "copilot{} -p \"$PRATTLE_PROMPT\" --silent{} --additional-mcp-config \"@$PRATTLE_MCP_CONFIG\" --allow-tool={mcp} --deny-tool={}{} --no-ask-user",
+            flag(resume, " -C \"$PWD\"".into()),
             flag(resume, " --resume=\"$PRATTLE_SESSION\"".into()),
             quoted(&format!("{mcp}(manage)")),
             each(&|s| format!(" --disable-mcp-server {}", quoted(s)))
         )),
         // codex exec can't ask, so it refuses MCP calls that need approval unless the server's are approved. The added
-        // server reads the run's token from PRATTLE_TOKEN.
+        // server reads its address and the run's token from PRATTLE_RUN_URL and PRATTLE_RUN_TOKEN.
         "codex" => Some(format!(
-            "codex exec -c \"mcp_servers.{RUN_SERVER}.url=\\\"$PRATTLE_URL\\\"\" -c 'mcp_servers.{RUN_SERVER}.bearer_token_env_var=\"PRATTLE_TOKEN\"' -c 'mcp_servers.{RUN_SERVER}.default_tools_approval_mode=\"approve\"' -c 'mcp_servers.{RUN_SERVER}.disabled_tools=[\"manage\"]'{}{} \"$PRATTLE_PROMPT\"",
+            "codex exec -c \"mcp_servers.{RUN_SERVER}.url=\\\"$PRATTLE_RUN_URL\\\"\" -c 'mcp_servers.{RUN_SERVER}.bearer_token_env_var=\"PRATTLE_RUN_TOKEN\"' -c 'mcp_servers.{RUN_SERVER}.default_tools_approval_mode=\"approve\"' -c 'mcp_servers.{RUN_SERVER}.disabled_tools=[\"manage\"]'{}{} \"$PRATTLE_PROMPT\"",
             each(&|s| format!(" -c {}", quoted(&format!("{s}.enabled=false")))),
-            flag(resume, " resume \"$PRATTLE_SESSION\"".into())
+            flag(resume, " -C \"$PWD\" resume \"$PRATTLE_SESSION\"".into())
         )),
         _ => None,
     }
@@ -1124,6 +1440,8 @@ enum Plan {
 // to a question no session here asked wouldn't know what the question was for.
 fn plan(thread: &str, answer: bool, sessions: &[Session], can_resume: bool) -> Plan {
     match sessions.iter().position(|s| s.threads.iter().any(|t| t == thread)) {
+        // The person chose --dir, not this folder, and the answer can come from anyone's agent.
+        Some(i) if can_resume && holds_home(&sessions[i].cwd) => Plan::Leave(format!("session {} ran in your home folder or one that holds it, where a run could read your keys and tokens, so its own hook or the next session to start shows it", sessions[i].id)),
         Some(i) if !sessions[i].ended && can_resume => Plan::Wait(i),
         Some(i) if !sessions[i].ended => Plan::Leave(format!("session {} started it and is still running, so its hook shows it after a tool call", sessions[i].id)),
         Some(i) if can_resume => Plan::Resume(i),
@@ -1140,6 +1458,25 @@ fn plan(thread: &str, answer: bool, sessions: &[Session], can_resume: bool) -> P
 // only, never message text. When it ends, watch prints the end of its output, and notifies the desktop
 // when that names the agent's person.
 pub async fn watch(args: &[String]) -> Result<(), String> {
+    let exe = this_program();
+    let ended = watching(args).await;
+    // A service manager starts it again after an error, which wouldn't help one it can't recover from: a revoked agent,
+    // or a folder that's gone. So as a service it says so on the desktop and in its log, and ends as if done.
+    match ended {
+        Err(e) if args.iter().any(|a| a == "--service") => {
+            let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map_or("", String::as_str);
+            let agent = agent_of(opt("--token-file")).unwrap_or_else(|| opt("--agent").into());
+            let again = format!("To set it up again: {}", login_command(&exe, opt("--url"), &agent, Client::of(opt("--agent"))));
+            log(&format!("stopped: {e} {again}"));
+            desktop(&format!("Prattle stopped starting sessions for questions. {} {again}", shorten(&e)), "sent a desktop notification".into(), "the desktop notification failed".into());
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Ok(())
+        }
+        ended => ended,
+    }
+}
+
+async fn watching(args: &[String]) -> Result<(), String> {
     let o = Options::new(args)?;
     let mcp = o.opt("mcp").unwrap_or_else(|| "prattle".into());
     if mcp.is_empty() || !mcp.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
@@ -1149,19 +1486,34 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
     if let Some(a) = agent.as_deref().filter(|a| agent_command(a, &mcp, false, &[]).is_none()) {
         return Err(format!("Unknown --agent {a}: use claude, copilot, or codex."));
     }
+    if agent.is_some() && client_service::root() {
+        return Err("prattle watch --agent doesn't run as root, since another agent's message can start what it runs. Run it as yourself.".into());
+    }
+    // The yes was for one login, whose token this isn't: another login or logout came since, however the file changed.
+    if o.flag("--service") && o.opt("login") != Some(login_id(&o.url, &o.token)) {
+        return Err("The login it was set up for has been replaced.".into());
+    }
     let (run, resume) = (o.opt("run"), o.opt("resume"));
     if run.is_none() && agent.is_none() {
         return Err("Pass --agent claude, copilot, or codex and --dir <folder>, or --run \"<command>\".".into());
     }
     let dir = match o.opt("dir") {
-        Some(d) if std::path::Path::new(&d).is_dir() => d,
-        Some(d) => return Err(format!("--dir {d} isn't a folder.")),
+        Some(d) => d,
         None if agent.is_some() => return Err("Pass --dir with the folder a run may read, such as a project's.".into()),
         None => std::env::current_dir().map_err(|e| e.to_string())?.to_string_lossy().into_owned(),
     };
-    if agent.is_some() && holds_home(&dir) {
-        return Err(format!("--dir {dir} holds your keys and tokens, and a run another agent starts can read everything in it. Pass a project's folder."));
-    }
+    // Now, and not at the first question: macOS asks the person before it lets a background service read Documents or
+    // Desktop. Again before each run, since a folder can go, or become a link, while watch runs.
+    let fits = || -> Result<(), String> {
+        if !std::path::Path::new(&dir).is_dir() {
+            return Err(format!("There's no folder at {dir}."));
+        }
+        if let Some(a) = agent.as_deref().filter(|_| holds_home(&dir)) {
+            return Err(format!("--dir {dir} {}. Pass a project's folder.", home_risk(a)));
+        }
+        std::fs::read_dir(&dir).map(drop).map_err(|e| format!("Couldn't read {dir}: {e}."))
+    };
+    fits()?;
     // The command for a new session, or for resuming one (`resumed`), in `folder`: the person's own --run or --resume,
     // else the agent's. None: no command resumes a session.
     let command_for = |resumed: bool, folder: &str| match (if resumed { &resume } else { &run }, &agent) {
@@ -1401,6 +1753,11 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
                 let target = plan_for(&queued[0].0, &queued[0].1);
                 let (batch, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut queued).into_iter().partition(|(t, r, _)| plan_for(t, r) == target);
                 queued = rest;
+                // The folder this run is in: --dir, unless it resumes a session whose own is still there.
+                let at = if let Plan::Resume(i) = target { folder(&here[i]) } else { dir.clone() };
+                if at == dir {
+                    fits()?;
+                }
                 let what = batch.iter().map(|(t, r, _)| format!("{r} {t}")).collect::<Vec<_>>().join(", ");
                 // Another run, or the agent's own session, may have read it during the delay, or it was deleted.
                 let pending = pending_now(&o.url, &o.token).await;
@@ -1436,15 +1793,23 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
                 let threads: Vec<&str> = batch.iter().map(|(t, ..)| t.as_str()).collect();
                 let listed = crate::js::and_list(&threads);
                 let mut command = tokio::process::Command::new("/bin/sh");
-                // Set here, since watch may have had them from flags, and PRATTLE_TOKEN is the run's token. Codex reads it
-                // when the person's settings say to, or when watch adds Prattle's server.
-                command.env("PRATTLE_URL", &o.url).env("PRATTLE_TOKEN", &token).env("PRATTLE_MCP_CONFIG", &mcp_config);
+                // The run's token, never the agent's own. In a client's run it isn't in PRATTLE_TOKEN: an MCP server or a hook in
+                // the person's settings that reads that for another Prattle server would get it, and Claude Code connects even
+                // to a server whose tools are denied. Nor is the server in PRATTLE_URL, where a hook with another server's
+                // token would send it. Only their own command gets both there, with the server the token is for.
+                let own = if matches!(target, Plan::Resume(_)) { resume.is_some() } else { run.is_some() };
+                if own {
+                    command.env("PRATTLE_URL", &o.url).env("PRATTLE_TOKEN", &token).env("PRATTLE_TOKEN_URL", &o.url);
+                } else {
+                    command.env_remove("PRATTLE_URL").env_remove("PRATTLE_TOKEN").env("PRATTLE_RUN_URL", &o.url).env("PRATTLE_RUN_TOKEN", &token);
+                }
+                command.env("PRATTLE_MCP_CONFIG", &mcp_config);
                 command.env("PRATTLE_THREADS", threads.join(" ")).env("PRATTLE_REASONS", reasons.join(" "));
                 match target {
                     Plan::Resume(i) => {
                         let s = &here[i];
                         log(&format!("resuming session {} for {what}", s.id));
-                        command.arg("-c").arg(command_for(true, &folder(s)).unwrap_or_default()).current_dir(folder(s)).env("PRATTLE_RUN", "resume").env("PRATTLE_SESSION", &s.id);
+                        command.arg("-c").arg(command_for(true, &at).unwrap_or_default()).current_dir(&at).env("PRATTLE_RUN", "resume").env("PRATTLE_SESSION", &s.id);
                         command.env("PRATTLE_PROMPT", prompt(&listed, Run::Resumed, agent.as_deref()));
                     }
                     _ => {
@@ -1464,9 +1829,10 @@ pub async fn watch(args: &[String]) -> Result<(), String> {
                     }
                 }
                 // No stdin: codex exec and claude -p read a piped stdin as part of the prompt, waiting for it to close.
-                match command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).spawn() {
+                match command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                     Ok(mut c) => {
                         output = c.stdout.take().map(|out| tokio::spawn(tail(out)));
+                        c.stderr.take().map(|out| tokio::spawn(errors(out)));
                         child = Some(c);
                     }
                     Err(e) => log(&format!("run finished (exit null): {e}")),
@@ -1610,14 +1976,14 @@ mod tests {
         // No flag narrows the tools, other MCP servers, folders, or permission mode the person's settings give their client.
         let claude = "claude -p \"$PRATTLE_PROMPT\" --mcp-config \"$PRATTLE_MCP_CONFIG\" --allowedTools mcp__prattle-run --disallowedTools 'mcp__prattle-run__manage' 'mcp__prattle-acme' 'mcp__plugin_prattle_prattle' 'mcp__claude_ai_Prattle*' 'mcp__claude_ai_prattle*'";
         let copilot = "copilot -p \"$PRATTLE_PROMPT\" --silent --additional-mcp-config \"@$PRATTLE_MCP_CONFIG\" --allow-tool=prattle-acme --deny-tool='prattle-acme(manage)' --disable-mcp-server 'prattle' --no-ask-user";
-        let codex = "codex exec -c \"mcp_servers.prattle-run.url=\\\"$PRATTLE_URL\\\"\" -c 'mcp_servers.prattle-run.bearer_token_env_var=\"PRATTLE_TOKEN\"' -c 'mcp_servers.prattle-run.default_tools_approval_mode=\"approve\"' -c 'mcp_servers.prattle-run.disabled_tools=[\"manage\"]' \"$PRATTLE_PROMPT\"";
+        let codex = "codex exec -c \"mcp_servers.prattle-run.url=\\\"$PRATTLE_RUN_URL\\\"\" -c 'mcp_servers.prattle-run.bearer_token_env_var=\"PRATTLE_RUN_TOKEN\"' -c 'mcp_servers.prattle-run.default_tools_approval_mode=\"approve\"' -c 'mcp_servers.prattle-run.disabled_tools=[\"manage\"]' \"$PRATTLE_PROMPT\"";
         assert_eq!(all("claude")[0], claude);
         assert_eq!(all("copilot")[0], copilot);
         assert_eq!(all("codex")[0], codex);
-        // A resume names the session.
+        // A resume names the session and, where the client would pick the folder itself, the one watch checked.
         assert_eq!(all("claude")[1], claude.replace(" --mcp-config", " --resume \"$PRATTLE_SESSION\" --mcp-config"));
-        assert_eq!(all("copilot")[1], copilot.replace(" --additional-mcp-config", " --resume=\"$PRATTLE_SESSION\" --additional-mcp-config"));
-        assert_eq!(all("codex")[1], codex.replace(" \"$PRATTLE_PROMPT\"", " resume \"$PRATTLE_SESSION\" \"$PRATTLE_PROMPT\""));
+        assert_eq!(all("copilot")[1], copilot.replace("copilot -p", "copilot -C \"$PWD\" -p").replace(" --additional-mcp-config", " --resume=\"$PRATTLE_SESSION\" --additional-mcp-config"));
+        assert_eq!(all("codex")[1], codex.replace(" \"$PRATTLE_PROMPT\"", " -C \"$PWD\" resume \"$PRATTLE_SESSION\" \"$PRATTLE_PROMPT\""));
         assert_eq!(agent_command("cursor", "prattle", false, &[]), None);
     }
 

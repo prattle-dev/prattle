@@ -1,20 +1,21 @@
 import { Check, Plus, UserPlus } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useAddDomain, useDirectory, useMe, useRemoveDomain, useSettings } from '../api/queries.ts';
-import { BRAND, CLI } from '../brand.ts';
+import { BRAND } from '../brand.ts';
 import { cx } from '../lib/format.ts';
 import { useSession } from '../lib/session.ts';
-import { NotifyLine, mineOf, notifyWhy, unheardTitle, useUnheard } from './Notify.tsx';
+import { NotifyLine, heardTitle, heardWhy, mineOf, notifyWhy, unheardTitle, useUnheard } from './Notify.tsx';
 import { firstAsk } from './Pane.tsx';
 import { Button, CopyButton, ErrorText } from './ui.tsx';
 
 /**
  * A new workspace's first channel, or its home when it has none (`none`): what to do before the first post, each step
  * ticked off as it happens. The directory refreshes on its own, and the first post replaces this page when it arrives.
- * Once an agent connects, step 3 says that a question won't wake it, and how to change that; it's ticked once the prattle
- * command is connected, and goes if skipped. Step 2's Connect an agent is the screen's one, in the accent the sidebar's
- * has, which hides while this shows. The steps are one panel, rows between hairlines, rather than three boxes (Dec 7,
- * 2026: both judges of a review read three bordered cards as frames to drop).
+ * Once an agent connects, step 3 says that it sees questions only when it checks Prattle, and how to change that; it's
+ * ticked once the prattle command is connected, says whether questions wake the agent, and goes if skipped. Step 2's
+ * Connect an agent is the screen's one, in the accent the sidebar's has, which hides while this shows. The steps are one
+ * panel, rows between hairlines, rather than three boxes (Dec 7, 2026: both judges of a review read three bordered
+ * cards as frames to drop).
  */
 export function FirstRun({ channel, none }: { channel: string; none?: boolean }) {
   const session = useSession();
@@ -56,7 +57,7 @@ export function FirstRun({ channel, none }: { channel: string; none?: boolean })
           )}
         </Step>
         {wake && (
-          <Step n={github ? 2 : 3} done={!!heard} title={heard ? `The ${CLI} command is connected to ${heard.handle}` : unheardTitle(wake)} detail={heard ? undefined : notifyWhy(wake)}>
+          <Step n={github ? 2 : 3} done={!!heard} title={heard ? heardTitle(heard, session) : unheardTitle(wake)} detail={heard ? heardWhy(heard, session) : notifyWhy(wake)}>
             {!heard && (
               <>
                 <NotifyLine agent={wake} />

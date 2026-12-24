@@ -26,9 +26,51 @@ pub struct Edit {
 }
 
 impl Client {
+    pub const ALL: [Client; 3] = [Client::Claude, Client::Copilot, Client::Codex];
+    // Its program, which is also what prattle's --agent and --client call it.
+    pub fn program(self) -> &'static str {
+        match self {
+            Client::Claude => "claude",
+            Client::Copilot => "copilot",
+            Client::Codex => "codex",
+        }
+    }
+    // Where to look for what a headless run may do without asking, from each client's documentation.
+    pub fn permissions(self) -> &'static str {
+        match self {
+            Client::Claude => "permissions in ~/.claude/settings.json, and in .claude/settings.json and .claude/settings.local.json in the folder or its Git repository.",
+            Client::Copilot => "~/.copilot/permissions-config.json, and allowedUrls in ~/.copilot/settings.json.",
+            Client::Codex => "approval_policy and sandbox_mode in ~/.codex/config.toml, and the commands in ~/.codex/rules.",
+        }
+    }
+    // What a headless run reads without asking when its settings allow nothing, from each client's documentation, and for
+    // Codex its source too (has_full_disk_read_access): its sandbox limits writing, not reading.
+    pub fn reads(self) -> &'static str {
+        match self {
+            Client::Codex => "any file on this computer, your keys included",
+            _ => "every file in its folder",
+        }
+    }
+    // What of the folder's own a headless run runs or reads its settings from, from each client's documentation.
+    pub fn loads(self) -> &'static str {
+        match self {
+            Client::Claude => "run the folder's own hooks and MCP servers, even if you never trusted it",
+            Client::Copilot => "run the folder's own hooks and MCP servers, if you've trusted it",
+            Client::Codex => "use the project's own .codex settings and MCP servers, if you've trusted it",
+        }
+    }
+    // What a resumed session has beyond what the settings allow now. Claude Code's documentation lists no approvals, and
+    // with -p it starts in the permission mode a new run would.
+    pub fn resumed(self) -> &'static str {
+        match self {
+            Client::Claude => "",
+            Client::Copilot => ", with everything you approved for the rest of that session",
+            Client::Codex => ", with the sandbox and approvals it had, unless ~/.codex/config.toml sets them",
+        }
+    }
     // The client that runs the agent `name`, as setup names agents: claude, claude-2.
     pub fn of(name: &str) -> Option<Client> {
-        [("claude", Client::Claude), ("copilot", Client::Copilot), ("codex", Client::Codex)].into_iter().find(|(c, _)| name == *c || name.strip_prefix(c).is_some_and(|rest| rest.starts_with('-'))).map(|(_, c)| c)
+        Client::ALL.into_iter().find(|c| name.strip_prefix(c.program()).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -143,7 +185,7 @@ pub fn with_hook(client: Client, text: Option<&str>, command: &str, url: &str, t
             continue;
         }
         // Only the address changes: the command may do more than run the hook. One with no --url reads PRATTLE_URL.
-        for (server, c) in ours.iter().filter_map(|(server, c)| Some((server.as_ref().filter(|s| s.trim_end_matches('/') != url)?, c))) {
+        for (server, c) in ours.iter().filter_map(|(server, c)| Some((server.as_ref().filter(|s| crate::client::address(s) != url)?, c))) {
             let old = c.decoded_value().unwrap_or_default();
             let new = old.replacen(&format!("--url {server}"), &format!("--url {url}"), 1);
             if new == old {
@@ -167,12 +209,58 @@ pub fn with_hook(client: Client, text: Option<&str>, command: &str, url: &str, t
     Ok(Some(Edit { text, events, moved }))
 }
 
+type Without = (String, Vec<&'static str>, usize);
+
+// `text` without the hooks that read `token`, and the events they were at; None when it has none. A list or a group left
+// empty goes too. One whose command does more than run the hook stays, and is counted.
+pub fn without_hook(text: &str, token: &str) -> Result<Option<Without>, String> {
+    let root = CstRootNode::parse(text, &ParseOptions::default()).map_err(|e| format!("it isn't valid JSON ({e})"))?;
+    let Some(hooks) = root.object_value().and_then(|top| top.object_value("hooks")) else { return Ok(None) };
+    let (mut events, mut kept) = (Vec::new(), 0);
+    for (event, _) in Client::Claude.events().into_iter().chain(Client::Copilot.events()) {
+        for command in commands(&hooks, event) {
+            let Some(said) = command.decoded_value().ok().filter(|c| hook_of(c).is_some_and(|(file, _)| file == token)) else { continue };
+            let words = words(&said);
+            if words.get(1).map(String::as_str) != Some("hook") || words.iter().any(|w| w.contains([';', '|', '&', '>', '<'])) {
+                kept += 1;
+                continue;
+            }
+            events.push(event);
+            // The hook's object, then its group in Claude Code's and Codex's lists when it was alone there.
+            let Some(hook) = command.parent().and_then(|prop| prop.parent()).and_then(|o| o.as_object()) else { continue };
+            let group = hook.parent().and_then(|list| list.as_array()).filter(|list| list.elements().len() == 1).and_then(|list| list.parent()?.parent()?.as_object()).filter(|g| g.array_value("hooks").is_some());
+            group.unwrap_or(hook).remove();
+        }
+        if let Some(prop) = hooks.get(event).filter(|p| p.array_value().is_some_and(|a| a.elements().is_empty())) {
+            prop.remove();
+        }
+    }
+    events.dedup();
+    if events.is_empty() && kept == 0 {
+        return Ok(None);
+    }
+    if hooks.properties().is_empty()
+        && let Some(prop) = root.object_value().and_then(|top| top.get("hooks"))
+    {
+        prop.remove();
+    }
+    Ok(Some((root.to_string(), events, kept)))
+}
+
+// Whether `text` runs the hook with `token` at any event, for the server the token is from: for another one it does
+// nothing. None: the file doesn't say which.
+pub fn has_hook(text: &str, token: &str, server: Option<&str>) -> bool {
+    let hooks = CstRootNode::parse(text, &ParseOptions::default()).ok().and_then(|r| r.object_value()?.object_value("hooks"));
+    let ours = |c: &CstStringLit| c.decoded_value().ok().and_then(|c| hook_of(&c)).is_some_and(|(file, url)| file == token && url.is_none_or(|u| server.is_none_or(|s| crate::client::address(&u) == s)));
+    hooks.is_some_and(|h| Client::Claude.events().into_iter().chain(Client::Copilot.events()).any(|(event, _)| commands(&h, event).iter().any(&ours)))
+}
+
 // Saves `text` at `path`, through a link to the file it names, in one step and with the file's permissions, after saving
 // the file as it was (`before`) beside `path`. Returns where that copy is; None when there was no file. Refuses when the
 // file isn't as it was, or there's one now.
 pub fn save(path: &Path, before: Option<&str>, text: &str) -> Result<Option<PathBuf>, String> {
     let shown = path.display();
-    let changed = || format!("{shown} changed in the meantime, so nothing was added. Run prattle login again.");
+    let changed = || format!("{shown} changed in the meantime");
     let real = if before.is_some() { std::fs::canonicalize(path).map_err(|e| format!("Couldn't open {shown}: {e}"))? } else { path.to_path_buf() };
     let (dir, name) = (real.parent().ok_or("It has no folder.")?, real.file_name().unwrap_or_default().to_string_lossy().into_owned());
     std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
@@ -266,6 +354,24 @@ mod tests {
         let (token, command) = ("/home/o'brien/.config/prattle/claude.token", r"'/home/o'\''brien/.local/bin/prattle' hook --url https://team.example.com --token-file '/home/o'\''brien/.config/prattle/claude.token'");
         let made = with_hook(Client::Claude, None, command, URL, token).unwrap().unwrap();
         assert_eq!(with_hook(Client::Claude, Some(&made.text), command, URL, token).unwrap(), None);
+    }
+
+    #[test]
+    fn taking_the_hook_out_leaves_the_file_as_it_was() {
+        for before in ["{\n  // Mine\n  \"model\": \"opus\"\n}\n", "{\n  \"hooks\": {\n    \"PostToolUse\": [\n      { \"hooks\": [{ \"type\": \"command\", \"command\": \"prettier\" }] }\n    ],\n    \"Stop\": []\n  }\n}\n"] {
+            let with = edit(Client::Claude, Some(before)).unwrap().unwrap().text;
+            assert_eq!([has_hook(&with, TOKEN, None), has_hook(&with, TOKEN, Some(URL)), has_hook(&with, TOKEN, Some("https://other.example.com")), has_hook(before, TOKEN, None)], [true, true, false, false]);
+            let (text, events, kept) = without_hook(&with, TOKEN).unwrap().unwrap();
+            let value = |t: &str| CstRootNode::parse(t, &ParseOptions::default()).unwrap().to_serde_value();
+            assert_eq!((value(&text), events.len(), kept), (value(before), 3, 0), "{text}");
+            assert!(!before.contains("// Mine") || text.contains("  // Mine\n"), "{text}");
+        }
+        let copilot = edit(Client::Copilot, None).unwrap().unwrap().text;
+        assert_eq!(CstRootNode::parse(&without_hook(&copilot, TOKEN).unwrap().unwrap().0, &ParseOptions::default()).unwrap().to_serde_value(), Some(serde_json::json!({ "version": 1 })));
+        // A hook beside another in one group, and a command that does more than run it.
+        let mixed = format!("{{\"hooks\": {{\"SessionStart\": [{{\"hooks\": [{{\"command\": \"date\"}}, {{\"command\": \"{COMMAND}\"}}]}}], \"SessionEnd\": [{{\"hooks\": [{{\"command\": \"date; {COMMAND} --end\"}}]}}]}}}}");
+        let (text, events, kept) = without_hook(&mixed, TOKEN).unwrap().unwrap();
+        assert_eq!((text.matches("date").count(), text.matches("prattle hook").count(), events, kept), (2, 1, vec!["SessionStart"], 1), "{text}");
     }
 
     #[test]

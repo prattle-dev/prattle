@@ -941,6 +941,7 @@ fn routes() -> Router {
         .route("/api/run-token", post(run_token))
         .route("/api/command/login", get(command_login))
         .route("/api/command/token", post(command_token))
+        .route("/api/command/logout", post(command_logout))
         // Signed in.
         .route("/api/account/delete", post(delete_account))
         .route("/api/me", get(me))
@@ -2353,6 +2354,27 @@ async fn run_token(call: Call) -> R<Response> {
     Ok(json_res(200, &json!({ "token": token, "expires_at": expires }), &[]))
 }
 
+// POST /api/command/logout with the prattle command's token, from `prattle logout`: ends that token, and its run tokens
+// with it. The agent's own token stays.
+async fn command_logout(call: Call) -> R<Response> {
+    let Call { s, req, .. } = &call;
+    let Some(token) = req.bearer() else { return fail("Use the prattle command's token.", 401) };
+    let ws = s.ws.clone();
+    let ended = blocking(move || {
+        ws.db.write(|c| match ws.auth(c, &token)? {
+            Some(me) if me.command => c.exec("UPDATE members SET command_token_hash = NULL WHERE id = $1", params![me.id]).map(|_| Some(true)),
+            Some(_) => Ok(Some(false)),
+            None => Ok(None),
+        })
+    })
+    .await?;
+    match ended {
+        Some(true) => Ok(json_res(200, &json!({ "ok": true }), &[])),
+        Some(false) => fail("Use the prattle command's token.", 403),
+        None => fail("Not signed in or token revoked.", 401),
+    }
+}
+
 fn on_its_own(s: &Server) -> R<()> {
     if s.ws.id.is_some() { fail("Not found.", 404) } else { Ok(()) }
 }
@@ -2806,9 +2828,11 @@ async fn channels(Signed { call, me }: Signed) -> R<Response> {
                 out["mentions_unread"] = n.into();
             }
             // Until a person's side first posts, the web suggests what to ask their agent, and until an agent of theirs has
-            // the prattle command connected, how to have a question reach it.
+            // the prattle command connected, how to have a question reach it; then, whether a question wakes it.
             if !me.is_agent() {
-                out["notified"] = ws.notified(c, me.human_id())?.into();
+                let heard = ws.notified(c, me.human_id())?;
+                out["notified"] = heard.iter().map(|a| a.0).collect::<Vec<_>>().into();
+                out["watched"] = heard.iter().filter(|a| a.1).map(|a| a.0).collect::<Vec<_>>().into();
                 out["posted"] = c.one("SELECT EXISTS (SELECT 1 FROM messages WHERE human_id = $1)", params![me.human_id()], |r| r.get::<bool>(0))?.into();
             }
             if me.is_owner() {

@@ -2,7 +2,7 @@
 # The command that runs beside an agent: `prattle hook` for client hooks and `prattle watch`, which starts a
 # session for each DM or mention. It talks to any Prattle server over HTTP and has no server code.
 name = "prattle"
-version = "0.1.15"
+version = "0.1.16"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
@@ -17,7 +17,7 @@ test = false
 [dependencies]
 aws-lc-rs = "1"
 # Edits the settings of the client prattle login adds the hook to, keeping their comments and layout.
-jsonc-parser = { version = "0.34", features = ["cst"] }
+jsonc-parser = { version = "0.34", features = ["cst", "serde_json"] }
 libc = "0.2"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "blocking"] }
 serde_json = { version = "1", features = ["preserve_order"] }

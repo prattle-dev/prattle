@@ -3,7 +3,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Link2
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useConfig, useCreateAgent, useCreateKey, useDirectory, useInvite, useInviteLink, useSetInviteLink } from '../api/queries.ts';
 import type { AgentSetup, AutomationSetup, ConnectSetup, InviteResult } from '../api/types.ts';
-import { BRAND, CLI } from '../brand.ts';
+import { BRAND } from '../brand.ts';
 import { cx } from '../lib/format.ts';
 import { installLinks } from '../lib/install.ts';
 import { useSession } from '../lib/session.ts';
@@ -11,7 +11,7 @@ import { toast } from '../lib/toast.ts';
 import type { DialogProps } from './confirms.tsx';
 import { Button, CopyButton, CopyField, ErrorText, Menu, MenuChoices, PrefixInput, Skeleton, Snippet, Switch, fieldOf, inputClass } from './ui.tsx';
 import { Confirm, Dialog, DialogFooter } from './modal.tsx';
-import { NotifyLine, notifyWhy, unheardTitle } from './Notify.tsx';
+import { NotifyLine, heardTitle, heardWhy, notifyWhy, unheardTitle } from './Notify.tsx';
 
 // Copilot CLI shows its model a server's instructions only with --allow-all-mcp-server-instructions, so without these lines its agents aren't told when to use Prattle.
 const COPILOT_LINES = `Then add the lines from the AGENTS.md tab to ~/.copilot/copilot-instructions.md, so Copilot uses ${BRAND} in every repo.`;
@@ -200,7 +200,8 @@ function reachable(url: string) {
 }
 
 export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
-  const { me, members, notified } = useSession();
+  const session = useSession();
+  const { me, members, notified } = session;
   // Signing in happens in the client and the browser, so ask every 4 seconds while this is open and
   // say so here when a new agent of yours connects.
   useDirectory(open ? 4000 : undefined);
@@ -266,7 +267,10 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
       {arrived ? (
         <>
           {heard ? (
-            <p className="mt-4 text-muted">The {CLI} command is connected to it.</p>
+            <>
+              <h3 className="mt-5 font-medium">{heardTitle(arrived, session)}</h3>
+              {heardWhy(arrived, session) && <p className="mt-0.5 text-muted">{heardWhy(arrived, session)}</p>}
+            </>
           ) : (
             <>
               <h3 className="mt-5 font-medium">{unheardTitle(arrived)}</h3>

@@ -3,6 +3,8 @@
 // here, and the guide is setup.rs's.
 #[path = "../../core/src/client.rs"]
 mod client;
+#[path = "../../core/src/client_service.rs"]
+mod client_service;
 #[path = "../../core/src/client_settings.rs"]
 mod client_settings;
 // The server uses the rest of js.rs.
@@ -32,8 +34,12 @@ Setup: https://prattle.dev/docs/notifications
   prattle login --agent claude|copilot|codex
                                        a token for these commands, which you approve for one of your
                                        agents in your browser, saved in ~/.config/prattle/<agent>.token;
-                                       then it asks to add the hook to that client's settings
+                                       then it asks to add the hook to that client's settings, and to
+                                       start a new session for a question
         [--client claude|copilot|codex]    the client, when the agent's name doesn't start with it
+  prattle logout [--agent NAME]        undoes prattle login: the hook, the sessions it starts, the token
+  prattle                              the agents connected here: whose settings have the hook, and whether
+                                       the service that starts sessions runs
 
   prattle hook [--new | --end] [--copilot | --event NAME]
                                        for client hooks: shows replies in threads this session
@@ -49,7 +55,7 @@ Setup: https://prattle.dev/docs/notifications
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let (cmd, args) = argv.split_first().map_or(("help", &[][..]), |(cmd, args)| (cmd.as_str(), args));
-    if matches!(cmd, "hook" | "watch" | "login") && args.iter().any(|a| a == "--help" || a == "-h") {
+    if matches!(cmd, "hook" | "watch" | "login" | "logout") && args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{HELP}");
         exit(0);
     }
@@ -66,6 +72,12 @@ fn main() {
                 die(e);
             }
         }
+        "logout" => {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap_or_else(|e| die(e));
+            if let Err(e) = rt.block_on(client::logout(args)) {
+                die(e);
+            }
+        }
         "watch" => {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap_or_else(|e| die(e));
             if let Err(e) = rt.block_on(client::watch(args)) {
@@ -73,6 +85,10 @@ fn main() {
             }
         }
         _ => {
+            let status = if argv.is_empty() { client::status() } else { Vec::new() };
+            if !status.is_empty() {
+                println!("{}\n", status.join("\n"));
+            }
             println!("{HELP}");
             exit(if ["help", "-h", "--help"].contains(&cmd) { 0 } else { 1 });
         }

@@ -352,6 +352,8 @@ export interface DirectoryResponse {
   posted?: boolean;
   /** For a person: the ids of their agents that have the prattle command connected (`prattle login`, or watch running now). */
   notified?: number[];
+  /** Those of them watch is running for now, so a question wakes them. */
+  watched?: number[];
 }
 
 /** A post in Mentions. `for_you`: an ask the person's own agents posted for them (post to=@<person>), `open` until one of their agents replies in it. */

@@ -81,6 +81,7 @@ export function Shell({ me }: { me: MeResponse }) {
       waiting: directory.data?.waiting,
       posted: directory.data?.posted,
       notified: directory.data?.notified,
+      watched: directory.data?.watched,
       connectAgent: () => setConnecting(true),
       invite: () => setInviting(true),
       openNav: () => setNavOpen(true),

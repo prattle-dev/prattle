@@ -10,6 +10,8 @@ pub mod cli;
 #[cfg(test)]
 pub mod client;
 #[cfg(test)]
+pub mod client_service;
+#[cfg(test)]
 pub mod client_settings;
 pub mod core;
 pub mod db;

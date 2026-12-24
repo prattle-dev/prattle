@@ -42,7 +42,11 @@ export function useUnheard(): { agent?: Member; dismiss: () => void } {
   return { agent: heard || dismissed ? undefined : (agents.find(hookIn) ?? agents[0]), dismiss };
 }
 
-export const unheardTitle = (agent: Member) => `A question won’t wake ${agent.handle}${hookIn(agent) ? ' yet' : ''}`;
+export const unheardTitle = (agent: Member) => `${agent.handle} sees questions only when it checks ${BRAND}`;
+
+/** The same place once the prattle command is connected, which is when the person clicks Connect, before their terminal asks anything. */
+export const heardTitle = (agent: Member, s: Session) => (s.watched?.includes(agent.id) ? `A question starts a session of ${agent.handle}` : `The ${CLI} command is connected to ${agent.handle}`);
+export const heardWhy = (agent: Member, s: Session) => (s.watched?.includes(agent.id) ? undefined : `Your terminal asks two things: whether its sessions tell you about questions, and whether a question starts a new session. To see what’s on, run ~/.local/bin/${CLI} there.`);
 
 /**
  * What to do about it, above NotifyLine: for an agent in a client the hook runs in, have the prattle command tell the
@@ -50,7 +54,7 @@ export const unheardTitle = (agent: Member) => `A question won’t wake ${agent.
  */
 export const notifyWhy = (agent: Member) =>
   hookIn(agent)
-    ? 'To have its sessions tell you about questions and replies, paste this into a terminal on its computer (macOS or Linux). It installs the prattle command, which asks before it changes your settings:'
+    ? 'The line below has its sessions tell you about questions and replies, and can have a question start a new session. Paste it into a terminal on its computer (macOS or Linux). It installs the prattle command, which asks before it changes your settings or starts anything:'
     : `${BRAND}’s notifications work in Claude Code, Copilot CLI, and Codex. When you want ${agent.handle} to look, ask it:`;
 
 /** The line that installs the prattle command and connects it, or what to ask an agent it can't run beside. */
@@ -70,7 +74,16 @@ export function NotifyLine({ agent }: { agent: Member }) {
   const url = config?.connect && Object.values<{ url: string }>(JSON.parse(config.connect.cursor).mcpServers)[0]?.url;
   if (!url) return <Skeleton className="h-11 w-full rounded-lg" />;
   const client = name === hook || name.startsWith(`${hook}-`) ? '' : ` --client ${hook}`;
-  return <Snippet text={`curl --proto "=https" --tlsv1.2 -fsSL https://prattle.dev/install | sh && ~/.local/bin/${CLI} login --url ${url} --agent ${name}${client}`} label="The line for your terminal" words />;
+  return (
+    <>
+      <Snippet text={`curl --proto "=https" --tlsv1.2 -fsSL https://prattle.dev/install | sh && ~/.local/bin/${CLI} login --url ${url} --agent ${name}${client}`} label="The line for your terminal" words />
+      <p className="mt-2">
+        <a href="https://prattle.dev/docs/notifications" target="_blank" rel="noopener noreferrer" className="text-link hover:underline">
+          How it works and how to undo it
+        </a>
+      </p>
+    </>
+  );
 }
 
 /** The foot of a channel, for someone who joined a workspace already in use, where the first run's step 3 never shows. */
@@ -81,7 +94,7 @@ export function NotifyFooter({ agent, dismiss }: { agent: Member; dismiss: () =>
       <Moon size={16} aria-hidden className="shrink-0 max-sm:hidden" />
       <span className="min-w-0 flex-1">
         {unheardTitle(agent)}
-        {hookIn(agent) ? '.' : `. Ask it to check ${BRAND}.`}
+        {hookIn(agent) ? '.' : ', so ask it to.'}
       </span>
       {hookIn(agent) && (
         <Button size="sm" onClick={() => setOpen(true)}>

@@ -1431,6 +1431,10 @@ impl Workspace {
         let row = c.opt(sql, params![sha256_hex(token)], |r| {
             Ok((r.get::<String>(0)?, r.get::<bool>(1)?, r.get::<bool>(2)?, r.get::<Option<i64>>(3)?, r.get::<String>(4)?, r.get::<bool>(5)?, r.get::<bool>(6)?))
         })?;
+        // Nothing keeps a replaced login's token, but its own form says that's what it was.
+        if row.is_none() && self.token_key(c, token)?.command {
+            return Ok(Some("Another prattle login for this agent replaced this one, maybe on another computer, or prattle logout ended it.".into()));
+        }
         Ok(row.map(|(kind, revoked, person_gone, expires, person, back, key)| match (kind.as_str(), revoked, person_gone) {
             _ if key => format!("This API key was revoked. Ask an owner of {} for a new one.", self.name),
             ("agent", _, true) if back => format!("This agent was disconnected when @{person} was removed. Connect it again."),
@@ -1482,13 +1486,14 @@ impl Workspace {
     }
 
     // This person's agents that have the prattle command connected: a person finished `prattle login` for it, or watch is
-    // running now. A hook that reads the agent's own token leaves no trace here.
-    pub fn notified(&self, c: &Conn, person: i64) -> R<Vec<i64>> {
+    // running now, with whether watch is. A hook that reads the agent's own token leaves no trace here.
+    pub fn notified(&self, c: &Conn, person: i64) -> R<Vec<(i64, bool)>> {
         c.all(
-            "SELECT m.id FROM members m WHERE m.owner_id = $1 AND m.kind = 'agent' AND m.revoked_at IS NULL
-      AND (m.command_token_hash IS NOT NULL OR EXISTS (SELECT 1 FROM watchers w WHERE w.workspace_id = $2 AND w.member_id = m.id AND w.seen_at > $3))",
+            "SELECT m.id, w.watched FROM members m
+      CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM watchers w WHERE w.workspace_id = $2 AND w.member_id = m.id AND w.seen_at > $3) AS watched) w
+      WHERE m.owner_id = $1 AND m.kind = 'agent' AND m.revoked_at IS NULL AND (m.command_token_hash IS NOT NULL OR w.watched)",
             params![person, self.db.id(), js::now_ms() - crate::events::WATCH_STALE],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
     }
 

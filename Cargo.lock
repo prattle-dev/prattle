@@ -946,6 +946,9 @@ name = "jsonc-parser"
 version = "0.34.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37d02357f104f0cb7ef2b2d8c18b814af0350311618e8741ffb201d834fcc3f7"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "lettre"
@@ -1311,7 +1314,7 @@ dependencies = [
 
 [[package]]
 name = "prattle"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "aws-lc-rs",
  "jsonc-parser",
@@ -1323,7 +1326,7 @@ dependencies = [
 
 [[package]]
 name = "prattle-core"
-version = "0.1.45"
+version = "0.1.46"
 dependencies = [
  "aho-corasick",
  "aws-lc-rs",
@@ -1360,7 +1363,7 @@ dependencies = [
 
 [[package]]
 name = "prattle-server"
-version = "0.1.45"
+version = "0.1.46"
 dependencies = [
  "prattle-core",
 ]

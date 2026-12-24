@@ -1,6 +1,6 @@
 [package]
 name = "prattle-core"
-version = "0.1.45"
+version = "0.1.46"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -51,4 +51,4 @@ url = "2"
 
 # client.rs is the prattle command's (crates/client), and its tests run here.
 [dev-dependencies]
-jsonc-parser = { version = "0.34", features = ["cst"] }
+jsonc-parser = { version = "0.34", features = ["cst", "serde_json"] }

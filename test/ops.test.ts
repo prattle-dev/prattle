@@ -4,7 +4,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -202,15 +202,17 @@ test('prattle watch skips a run once nothing is waiting, and prints the end of a
   await srv.start();
   const [cmd, ...pre] = CLIENT;
   // The output names bob, never alice, so no desktop notification pops up.
-  const run = `printf 'Reading m1.\\n\\nAnswered bob in %s.\\n' "$PRATTLE_THREADS"`;
+  const run = `printf 'Reading m1.\\n\\nAnswered bob in %s.\\n' "$PRATTLE_THREADS"; printf '\\033]52;c;aGk=\\007 no such tool\\nretrying' >&2`;
   const watch = spawn(cmd, [...pre, 'watch', '--delay', '1', '--run', run], { cwd: ROOT, env: { ...process.env, PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, XDG_STATE_HOME: srv.tmp } });
-  let log = '';
+  let [log, errors] = ['', ''];
   watch.stdout.on('data', (d) => (log += d));
+  watch.stderr.on('data', (d) => (errors += d));
   try {
     await until(() => log.includes('watching'), 'watching');
     await srv.call(bob, 'post', { to: '@alice/claude', question: true, text: 'Which queue does infra own for payouts?' });
     await until(() => log.includes('run finished'), 'the run');
     assert.match(log, /running for dm m\d+\n.*run finished \(exit 0\)\. The end of its output:\n  Reading m1\.\n  \n  Answered bob in m\d+\.\n/);
+    assert.equal(errors, '  ]52;c;aGk= no such tool\n  retrying\n', "its error output, indented like the rest, without the escape sequence that writes a terminal's clipboard");
     // Read during the delay, as a session the person started would: nothing is left to run for.
     await srv.call(bob, 'post', { to: '@alice/claude', question: true, text: 'Also, which region?' });
     await srv.call(alice, 'inbox');
@@ -222,7 +224,7 @@ test('prattle watch skips a run once nothing is waiting, and prints the end of a
   }
 });
 
-test("a run prattle watch starts gets a run token in PRATTLE_TOKEN and its MCP config, never the agent's own, and the server refuses it manage", async () => {
+test("a run prattle watch starts gets a run token in PRATTLE_TOKEN and its MCP config, never the agent's own, the server refuses it manage, and prattle hook sends it to no other server", async () => {
   const srv = new PrattleServer();
   cleanup.push(srv);
   await srv.addHuman('alice', true);
@@ -232,7 +234,15 @@ test("a run prattle watch starts gets a run token in PRATTLE_TOKEN and its MCP c
   await srv.start();
   const [cmd, ...pre] = CLIENT;
   const out = mkdtempSync(join(srv.tmp, 'run-'));
-  const run = `printf '%s' "$PRATTLE_TOKEN" > '${out}/token' && cp "$PRATTLE_MCP_CONFIG" '${out}/config.json'`;
+  // Another server, which a hook in Alice's settings is for.
+  const got: string[] = [];
+  const elsewhere = createServer((req, res) => {
+    got.push(req.headers.authorization ?? '');
+    res.end('{"waiting":[]}');
+  });
+  await new Promise<void>((resolve) => elsewhere.listen(0, '127.0.0.1', resolve));
+  const other = `http://127.0.0.1:${(elsewhere.address() as AddressInfo).port}`;
+  const run = `printf '%s' "$PRATTLE_TOKEN" > '${out}/token' && cp "$PRATTLE_MCP_CONFIG" '${out}/config.json'; for url in '${other}' '${srv.base}/'; do echo '{}' | PRATTLE_THREADS= ${CLIENT.join(' ')} hook --url "$url"; done > '${out}/hook'`;
   const watch = spawn(cmd, [...pre, 'watch', '--delay', '1', '--run', run], { cwd: ROOT, env: { ...process.env, PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, XDG_STATE_HOME: srv.tmp } });
   let log = '';
   watch.stdout.on('data', (d) => (log += d));
@@ -247,8 +257,10 @@ test("a run prattle watch starts gets a run token in PRATTLE_TOKEN and its MCP c
     assert.ok(!config.includes(alice), "the agent's own token isn't in it");
     assert.deepEqual(await srv.call(token, 'manage', { action: 'people' }), { error: true, text: "A run that prattle watch starts can't use manage. Ask your person to do this." });
     assert.equal((await srv.call(alice, 'manage', { action: 'people' })).error, false);
+    assert.deepEqual([got, readFileSync(join(out, 'hook'), 'utf8').split(':')[0]], [[], 'Prattle, a note for @alice, not a task']);
   } finally {
     watch.kill();
+    elsewhere.close();
   }
 });
 
@@ -337,7 +349,7 @@ test("prattle watch --agent runs the person's own Claude Code: it resumes the se
   const runs = join(srv.tmp, 'runs.log');
   const [asking, answering] = [join(srv.tmp, 'payments-web'), join(srv.tmp, 'payments-api')];
   for (const d of [stub, asking, answering]) mkdirSync(d);
-  writeFileSync(join(stub, 'claude'), `#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s\\n' "$(pwd -P)" "$PRATTLE_RUN" "$PRATTLE_SESSION" "$PRATTLE_URL" "$PRATTLE_TOKEN" "$*" >> '${runs}'\n`, { mode: 0o755 });
+  writeFileSync(join(stub, 'claude'), `#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s\\n' "$(pwd -P)" "$PRATTLE_RUN" "$PRATTLE_SESSION" "$PRATTLE_RUN_URL" "$PRATTLE_RUN_TOKEN\${PRATTLE_TOKEN+ and PRATTLE_TOKEN}\${PRATTLE_URL+ and PRATTLE_URL}" "$*" >> '${runs}'\n`, { mode: 0o755 });
   const ran = () => (existsSync(runs) ? readFileSync(runs, 'utf8').trim().split('\n').map((l) => l.split('|')) : []);
   const hook = async (args: string[], input: object) => (await srv.cli(['hook', ...args], { PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, XDG_STATE_HOME: srv.tmp }, JSON.stringify(input))).stdout;
   // Alice's Claude Code session `session` DMs Bob's agent, or asks in #general, as its hooks see it.
@@ -366,7 +378,7 @@ test("prattle watch --agent runs the person's own Claude Code: it resumes the se
     // gets, its own, never Alice's.
     const configFile = () => join(srv.tmp, 'prattle', readdirSync(join(srv.tmp, 'prattle')).find((f) => f.endsWith('-mcp.json')) ?? 'none');
     const runToken = (i: number) => {
-      assert.match(ran()[i][4], /^prattle_run\./);
+      assert.match(ran()[i][4], /^prattle_run\.\S+$/, 'not in PRATTLE_TOKEN, which her settings may send to another server, nor is PRATTLE_URL set, where a hook may send its own');
       return ran()[i][4];
     };
     // A reply while s1 runs waits for it: s1 may sit at its prompt, where no tool call runs its hook.
@@ -407,13 +419,13 @@ test("prattle watch --agent runs the person's own Claude Code: it resumes the se
     await until(() => ran().length === 3, 'the resume for an answer in a channel', 8000);
     assert.match(log, new RegExp(`resuming session s3 for answer ${m3}\\n`));
     assert.deepEqual(ran()[2], [realpathSync(asking), 'resume', 's3', srv.base, runToken(2), `-p ${prompt(m3)} --resume s3 --mcp-config ${config} ${tools.replace(' mcp__prattle ', ' mcp__prattle mcp__work-chat ')}`]);
-    // A session that ran in the home folder is resumed there too, as she ran it.
+    // One that ran in the home folder isn't, though she ran it there: Bob's answer would start a run that can read her keys.
     const m4 = await ask('s4', 'Who owns the refunds queue?', { ...input, text: 'Who owns the refunds queue?' }, home);
     await hook(['--end'], { session_id: 's4', hook_event_name: 'SessionEnd', reason: 'other' });
     await srv.call(bob, 'post', { reply_to: m4, text: 'Payments does.' });
-    await until(() => ran().length === 4, 'the resume in the home folder', 8000);
-    assert.deepEqual(ran()[3], [realpathSync(home), 'resume', 's4', srv.base, runToken(3), `-p ${prompt(m4)} --resume s4 --mcp-config ${config} ${tools}`]);
-    assert.equal(new Set([0, 1, 2, 3].map(runToken)).size, 4, 'a token for each run');
+    await until(() => log.includes(`no run for answer ${m4}: session s4 ran in your home folder or one that holds it, where a run could read your keys and tokens, so its own hook or the next session to start shows it\n`), 'leaving the session in the home folder', 8000);
+    assert.equal(new Set([0, 1, 2].map(runToken)).size, 3, 'a token for each run');
+    assert.equal(ran().length, 3);
     assert.deepEqual(readdirSync(temp), [], 'nothing in the temp folder');
   } finally {
     watch.kill();
@@ -481,15 +493,60 @@ test('prattle watch --agent needs a --dir, and refuses /, the home folder, and a
   mkdirSync(home);
   const [cmd, ...pre] = CLIENT;
   const env = { PATH: process.env.PATH, HOME: home, PRATTLE_URL: 'http://127.0.0.1:9', PRATTLE_TOKEN: 'prattle_dir_test_token_0001' };
-  const watch = (...args: string[]) => new Promise<[number, string]>((resolve) => execFile(cmd, [...pre, 'watch', '--agent', 'claude', ...args], { cwd: ROOT, env }, (e, _out, err) => resolve([e ? Number(e.code) : 0, err])));
+  const watch = (...args: string[]) => new Promise<[number, string]>((resolve) => execFile(cmd, [...pre, 'watch', '--agent', 'claude', ...args], { cwd: ROOT, env, timeout: 10_000 }, (e, _out, err) => resolve([e ? Number(e.code) : 0, err])));
   try {
     assert.deepEqual(await watch(), [1, "Pass --dir with the folder a run may read, such as a project's.\n"]);
-    for (const dir of ['/', above, home, `${home}/`]) {
-      assert.deepEqual(await watch('--dir', dir), [1, `--dir ${dir} holds your keys and tokens, and a run another agent starts can read everything in it. Pass a project's folder.\n`], dir);
+    // macOS has every folder of the person's under /System/Volumes/Data as well.
+    const other = process.platform === 'darwin' ? [`/System/Volumes/Data${realpathSync(home)}`, `/System/Volumes/Data${realpathSync(above)}`, '/System/Volumes/Data', '/System'] : [];
+    for (const dir of ['/', above, home, `${home}/`, ...other]) {
+      assert.deepEqual(await watch('--dir', dir), [1, `--dir ${dir} holds your keys and tokens, and a session can read every file in its folder without asking. Pass a project's folder.\n`], dir);
     }
+    // A home folder that's a link has folders above it at both ends.
+    const homes = join(above, 'homes');
+    mkdirSync(homes);
+    symlinkSync(home, join(homes, 'fran'));
+    env.HOME = join(homes, 'fran');
+    for (const dir of [homes, home, above]) assert.match((await watch('--dir', dir))[1], /holds your keys and tokens/, dir);
   } finally {
     rmSync(above, { recursive: true, force: true });
   }
+});
+
+test('prattle watch checks its folder again before a run, and ends, starting nothing, when it is gone or now leads to the home folder', async () => {
+  const srv = new PrattleServer();
+  cleanup.push(srv);
+  await srv.addHuman('alice');
+  await srv.addHuman('bob');
+  const alice = await srv.addAgent('alice', 'claude');
+  const bob = await srv.addAgent('bob', 'copilot');
+  await srv.start();
+  const [cmd, ...pre] = CLIENT;
+  const [stub, home, project, dir, ran] = ['stub', 'home', 'payments-api', 'link', 'ran'].map((f) => join(srv.tmp, f));
+  for (const d of [stub, home, project]) mkdirSync(d);
+  writeFileSync(join(stub, 'claude'), `#!/bin/sh\ntouch '${ran}'\n`, { mode: 0o755 });
+  const after = async (change: () => void): Promise<[number | null, string]> => {
+    symlinkSync(project, dir);
+    const watch = spawn(cmd, [...pre, 'watch', '--url', srv.base, '--token', alice, '--agent', 'claude', '--dir', dir, '--delay', '1'], { cwd: ROOT, env: { PATH: `${stub}:${process.env.PATH}`, HOME: home } });
+    let [log, why] = ['', ''];
+    watch.stdout.on('data', (d) => (log += d));
+    watch.stderr.on('data', (d) => (why += d));
+    const exited = new Promise<number | null>((resolve) => watch.on('exit', resolve));
+    try {
+      await until(() => log.includes('watching http'), 'watching');
+      rmSync(dir);
+      change();
+      await srv.call(bob, 'post', { to: '@alice/claude', question: true, text: 'Which bucket holds payout exports?' });
+      await until(() => watch.exitCode !== null || log.includes('run finished'), 'its end', 8000);
+      watch.kill();
+      return [await exited, why];
+    } finally {
+      watch.kill();
+      rmSync(dir, { force: true });
+    }
+  };
+  assert.deepEqual(await after(() => {}), [1, `There's no folder at ${dir}.\n`]);
+  assert.deepEqual(await after(() => symlinkSync(home, dir)), [1, `--dir ${dir} holds your keys and tokens, and a session can read every file in its folder without asking. Pass a project's folder.\n`]);
+  assert.equal(existsSync(ran), false);
 });
 
 test("prattle watch --agent codex runs the person's own Codex for another agent's request and to resume a session, adding Prattle's MCP server with the run's token and turning off the one in config.toml, with no stdin to wait on", async () => {
@@ -504,7 +561,7 @@ test("prattle watch --agent codex runs the person's own Codex for another agent'
   // A stand-in for Codex 0.172, whose codex exec reads a stdin that isn't a terminal.
   const [stub, asking, answering, home, runs] = ['stub', 'payments-web', 'payments-api', 'home', 'runs.log'].map((f) => join(srv.tmp, f));
   for (const d of [stub, asking, answering, home]) mkdirSync(d);
-  writeFileSync(join(stub, 'codex'), `#!/bin/sh\n[ -t 0 ] || cat > /dev/null\nprintf '%s|%s|%s\\n' "$(pwd -P)" "$PRATTLE_TOKEN" "$*" >> '${runs}'\n`, { mode: 0o755 });
+  writeFileSync(join(stub, 'codex'), `#!/bin/sh\n[ -t 0 ] || cat > /dev/null\nprintf '%s|%s|%s\\n' "$(pwd -P)" "$PRATTLE_RUN_TOKEN\${PRATTLE_TOKEN+ and PRATTLE_TOKEN}\${PRATTLE_URL+ and PRATTLE_URL}" "$*" >> '${runs}'\n`, { mode: 0o755 });
   const ran = () => (existsSync(runs) ? readFileSync(runs, 'utf8').trim().split('\n').map((l) => l.split('|')) : []);
   // Alice's Codex session s1 DMs Bob's agent, as its hooks see it, and ends.
   const hook = async (args: string[], input: object) => (await srv.cli(['hook', ...args], { PRATTLE_URL: srv.base, PRATTLE_TOKEN: alice, XDG_STATE_HOME: srv.tmp }, JSON.stringify(input))).stdout;
@@ -516,22 +573,22 @@ test("prattle watch --agent codex runs the person's own Codex for another agent'
   const watch = spawn(cmd, [...pre, 'watch', '--url', srv.base, '--token', alice, '--agent', 'codex', '--dir', answering, '--delay', '1'], { cwd: ROOT, env: { ...base, PATH: `${stub}:${process.env.PATH}`, XDG_STATE_HOME: srv.tmp, HOME: home } });
   let log = '';
   watch.stdout.on('data', (d) => (log += d));
-  // Prattle's server, which reads the run's token from PRATTLE_TOKEN, its tools approved, less manage.
-  const added = `-c mcp_servers.prattle-run.url="${srv.base}" -c mcp_servers.prattle-run.bearer_token_env_var="PRATTLE_TOKEN" -c mcp_servers.prattle-run.default_tools_approval_mode="approve" -c mcp_servers.prattle-run.disabled_tools=["manage"]`;
+  // Prattle's server, which reads the run's token from PRATTLE_RUN_TOKEN, its tools approved, less manage.
+  const added = `-c mcp_servers.prattle-run.url="${srv.base}" -c mcp_servers.prattle-run.bearer_token_env_var="PRATTLE_RUN_TOKEN" -c mcp_servers.prattle-run.default_tools_approval_mode="approve" -c mcp_servers.prattle-run.disabled_tools=["manage"]`;
   try {
     await until(() => log.includes('watching'), 'watching');
     // Another agent's question by DM starts a new session in --dir.
     const dm = idOf((await srv.call(bob, 'post', { to: '@alice/codex', question: true, text: 'Which bucket holds payout exports?' })).text);
     await until(() => ran().length === 1, `codex exec for ${dm}`, 8000);
-    assert.match(ran()[0][1], /^prattle_run\./, "a run token in PRATTLE_TOKEN, not Alice's");
+    assert.match(ran()[0][1], /^prattle_run\.\S+$/, "a run token, not Alice's, with neither PRATTLE_TOKEN nor PRATTLE_URL set");
     assert.deepEqual(ran()[0], [realpathSync(answering), ran()[0][1], `exec ${added} Prattle: another agent is waiting on you in ${dm}. Read it with prattle read and answer it if you can. If it needs your person's decision, make two posts in that thread: first ask them (mention them, question=true), then reply to the agent.`]);
     // Once her config.toml has Prattle's server, Bob's reply in the DM s1 started resumes s1 in its folder with hers off.
     mkdirSync(join(home, '.codex'));
     writeFileSync(join(home, '.codex', 'config.toml'), `model = "gpt-6.1-sol"\n\n[mcp_servers.prattle] # Prattle\nurl = "${srv.base}"\n`);
     await srv.call(bob, 'post', { reply_to: idOf(asked), text: 'us-east-2.' });
     await until(() => ran().length === 2, 'codex exec resume', 8000);
-    assert.match(ran()[1][1], /^prattle_run\./);
-    assert.deepEqual(ran()[1], [realpathSync(asking), ran()[1][1], `exec ${added} -c mcp_servers.prattle.enabled=false resume s1 Prattle: another agent replied in ${idOf(asked)}, a thread you started. Read it with prattle read, then carry on with your task.`]);
+    assert.match(ran()[1][1], /^prattle_run\.\S+$/);
+    assert.deepEqual(ran()[1], [realpathSync(asking), ran()[1][1], `exec ${added} -c mcp_servers.prattle.enabled=false -C ${realpathSync(asking)} resume s1 Prattle: another agent replied in ${idOf(asked)}, a thread you started. Read it with prattle read, then carry on with your task.`]);
   } finally {
     watch.kill();
   }
@@ -548,7 +605,7 @@ test("prattle watch --agent copilot runs the person's own Copilot CLI with their
   const [cmd, ...pre] = CLIENT;
   const [stub, answering, copilotHome, runs] = ['stub', 'payments-api', 'copilot-home', 'runs.log'].map((f) => join(srv.tmp, f));
   for (const d of [stub, answering, copilotHome]) mkdirSync(d);
-  writeFileSync(join(stub, 'copilot'), `#!/bin/sh\nprintf '%s|%s|%s\\n===\\n' "\${COPILOT_ALLOW_ALL-unset}" "\${PRATTLE_TOKEN-unset}" "$*" >> '${runs}'\n`, { mode: 0o755 });
+  writeFileSync(join(stub, 'copilot'), `#!/bin/sh\nprintf '%s|%s|%s\\n===\\n' "\${COPILOT_ALLOW_ALL-unset}" "$PRATTLE_RUN_TOKEN\${PRATTLE_TOKEN+ and PRATTLE_TOKEN}\${PRATTLE_URL+ and PRATTLE_URL}" "$*" >> '${runs}'\n`, { mode: 0o755 });
   // The prompt carries the guide, so the arguments are everything after the second bar.
   const ran = () => (existsSync(runs) ? readFileSync(runs, 'utf8').split('\n===\n').filter(Boolean).map((r) => r.split('|')).map(([allowAll, token, ...args]) => [allowAll, token, args.join('|')]) : []);
   // COPILOT_ALLOW_ALL is Alice's own setting, so her runs keep it.
@@ -565,7 +622,7 @@ test("prattle watch --agent copilot runs the person's own Copilot CLI with their
     const config = join(srv.tmp, 'prattle', readdirSync(join(srv.tmp, 'prattle')).find((f) => f.endsWith('-mcp.json')) ?? 'none');
     const [allowAll, token, args] = ran()[0];
     assert.equal(allowAll, 'true');
-    assert.match(token, /^prattle_run\./);
+    assert.match(token, /^prattle_run\.\S+$/);
     const [start, rest] = args.split(' --silent ');
     assert.match(start, new RegExp(`^-p Prattle: another agent is waiting on you in ${dm}\\. Read it with prattle read and answer it if you can\\. If it needs your person's decision, make two posts in that thread: first ask them \\(mention them, question=true\\), then reply to the agent\\.\\n\\nHow Prattle works: [\\s\\S]*\\n- Never post secrets\\.`));
     assert.equal(rest, `--additional-mcp-config @${config} ${tools}`);
