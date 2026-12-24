@@ -21,7 +21,11 @@ impl Options {
         // A file keeps the token out of the hook command, which Claude Code saves in its session transcript.
         let token = match (o.opt("token"), o.opt("token-file")) {
             (Some(t), _) => Some(t),
-            (None, Some(path)) => Some(token_file(&path)?),
+            // Settings can still name the server an earlier login was to, which must never get this one's token.
+            (None, Some(path)) => match token_file(&path)? {
+                (_, Some(server)) if address(&server) != address(&o.url) => return Err(format!("{path} holds a token from {server}, so it isn't sent to {0}. Use {server}, or run prattle login for {0} under an --agent name of its own.", o.url)),
+                (token, _) => Some(token),
+            },
             (None, None) => std::env::var("PRATTLE_TOKEN").ok(),
         };
         o.token = token.filter(|t| !t.is_empty()).ok_or("Pass --token-file with the file that holds this agent's Prattle token, or set PRATTLE_TOKEN.")?;
@@ -36,18 +40,22 @@ impl Options {
     }
 }
 
-// The token in the file at `path`, where a leading ~/ is the home folder.
-fn token_file(path: &str) -> Result<String, String> {
+// A server's address as the URL parser writes it, so HTTPS://Prattle.example.com/ and https://prattle.example.com are one.
+fn address(url: &str) -> String {
+    reqwest::Url::parse(url).map_or_else(|_| url.to_string(), |u| u.to_string()).trim_end_matches('/').to_string()
+}
+
+// The token in the file at `path`, where a leading ~/ is the home folder, and the address of the server it's from, which
+// prattle login writes on the line under it.
+fn token_file(path: &str) -> Result<(String, Option<String>), String> {
     let full = match (path.strip_prefix("~/"), js::env("HOME")) {
         (Some(rest), Some(home)) => format!("{}/{rest}", home.trim_end_matches('/')),
         _ => path.to_string(),
     };
     let text = std::fs::read_to_string(&full).map_err(|e| format!("Couldn't read the token file {path}: {e}"))?;
-    let token = text.trim();
-    if token.is_empty() {
-        return Err(format!("The token file {path} is empty. Put this agent's Prattle token in it."));
-    }
-    Ok(token.to_string())
+    let mut lines = text.trim().lines().map(|l| l.trim().to_string());
+    let token = lines.next().ok_or_else(|| format!("The token file {path} is empty. Put this agent's Prattle token in it."))?;
+    Ok((token, lines.next()))
 }
 
 // Whether a new session in `dir` could read the person's keys and tokens without asking, as clients read their own
@@ -785,7 +793,7 @@ pub async fn login(args: &[String]) -> Result<(), String> {
             200 => {
                 let answer = serde_json::from_slice::<Value>(&body).unwrap_or_default();
                 let (Some(token), Some(handle)) = (answer["token"].as_str(), answer["agent"].as_str()) else { return Err("The server's answer had no token.".into()) };
-                let path = save_token(&agent, token)?;
+                let path = save_token(&agent, token, &url)?;
                 println!("Connected as {handle}. Its token is in {}.", short(&path));
                 let Some(client) = client else {
                     println!("To add the hook to your client's settings, run this again with --client claude, copilot, or codex.");
@@ -800,8 +808,9 @@ pub async fn login(args: &[String]) -> Result<(), String> {
     Err("Nobody approved it within 15 minutes. Run prattle login again.".into())
 }
 
-// Writes `token` to ~/.config/prattle/<agent>.token, readable only by the person, replacing what was there in one step.
-fn save_token(agent: &str, token: &str) -> Result<String, String> {
+// Writes `token`, and under it the address of its server, to ~/.config/prattle/<agent>.token, readable only by the person,
+// replacing what was there in one step.
+fn save_token(agent: &str, token: &str, url: &str) -> Result<String, String> {
     let home = js::env("HOME").ok_or("Set HOME: prattle login saves the token in ~/.config/prattle.")?;
     let dir = format!("{}/.config/prattle", home.trim_end_matches('/'));
     let mut builder = std::fs::DirBuilder::new();
@@ -814,7 +823,7 @@ fn save_token(agent: &str, token: &str) -> Result<String, String> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let written = options.open(&part).and_then(|mut f| f.write_all(format!("{token}\n").as_bytes()).and_then(|()| f.sync_all())).and_then(|()| std::fs::rename(&part, &path));
+    let written = options.open(&part).and_then(|mut f| f.write_all(format!("{token}\n{url}\n").as_bytes()).and_then(|()| f.sync_all())).and_then(|()| std::fs::rename(&part, &path));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&part);
         return Err(format!("Couldn't save the token in {path}: {e}"));
@@ -887,7 +896,7 @@ fn offer_hook(client: Client, handle: &str, exe: &str, url: &str, token: &str) -
     if locked || !std::io::stdin().is_terminal() || !yes(&format!("\nAdd Prattle's hook to {shown}? Your {name} sessions then tell you when another agent asks {handle} something or replies to it.")) {
         println!("\nNot added{}. To do it yourself, add this to {shown}:\n\n{by_hand}", if locked { ", because that file is read-only" } else { "" });
         if edit.moved {
-            println!("\nThat file still runs the hook for another server, which now gets this token at each check: replace those lines, or take them out.");
+            println!("\nThat file still runs the hook for another server, so it does nothing now: replace those lines, or take them out.");
         }
         return Ok(());
     }

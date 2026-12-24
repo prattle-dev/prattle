@@ -8,6 +8,8 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -73,8 +75,9 @@ test('prattle login shows a link and a code; the person approves one of their ag
   assert.equal(existsSync(join(home, '.claude')), false);
   const file = join(home, '.config/prattle/claude.token');
   assert.deepEqual([statSync(file).mode & 0o777, statSync(join(home, '.config/prattle')).mode & 0o777], [0o600, 0o700]);
-  const token = readFileSync(file, 'utf8').trim();
+  const [token = '', ...server] = readFileSync(file, 'utf8').split('\n');
   assert.match(token, /^prattle_cmd\.[\w-]{43}$/);
+  assert.deepEqual(server, [srv.base, '']);
   assert.equal((await api('/api/pending', token)).status, 200);
   const audit = await srv.sql.rows<{ actor: string; target: string; detail: string }>("SELECT actor, target, detail FROM audit WHERE action = 'agent.connected' AND detail = 'with prattle login'");
   assert.deepEqual(audit.map((r) => [r.target, r.detail]), [['olivia/claude', 'with prattle login']]);
@@ -177,6 +180,51 @@ test('in a terminal, prattle login adds the hook to the settings unless told not
   hook.stdin.end(JSON.stringify({ session_id: 's1', cwd: home }));
   await new Promise((resolve) => hook.on('exit', resolve));
   assert.match(said, /ravi\/codex/);
+});
+
+test('prattle hook and prattle watch send a token prattle login saved only to the server it is from', async () => {
+  const { srv, olivia, api } = await started();
+  const home = mkdtempSync(join(tmpdir(), 'prattle-login-'));
+  homes.push(home);
+  const token = join(home, '.config/prattle/claude.token');
+  const run = (args: string[], during?: (out: () => string) => Promise<unknown>) => new Promise<[number | null, string]>((resolve, reject) => {
+    const child = spawn(CLIENT[0]!, [...CLIENT.slice(1), ...args], { cwd: ROOT, env: { PATH: process.env.PATH ?? '', HOME: home } });
+    let out = '';
+    child.stdout.on('data', (d: Buffer) => (out += d));
+    child.stderr.on('data', (d: Buffer) => (out += d));
+    child.on('exit', (code) => resolve([code, out]));
+    child.stdin.end('{"session_id":"s1"}');
+    during?.(() => out).catch(reject);
+  });
+  // In capitals, as a phone's keyboard may start it.
+  await run(['login', '--agent', 'claude', '--url', srv.base.replace('http', 'HTTP')], async (out) => {
+    await until(() => /[?]h=\w+/.test(out()), 'the link');
+    await api('/api/command/approve', olivia, { h: /[?]h=(\w+)/.exec(out())![1], agent: 'claude' });
+  });
+  const saved = readFileSync(token, 'utf8').split('\n')[0]!;
+  // The server an earlier login under this name was to, which settings from then still name.
+  const got: string[] = [];
+  const earlier = createServer((req, res) => {
+    got.push(req.headers.authorization ?? '');
+    res.writeHead(200, { 'content-type': 'application/json' }).end('{"waiting":[]}');
+  });
+  await new Promise<void>((resolve) => earlier.listen(0, '127.0.0.1', resolve));
+  try {
+    const there = ['--url', `http://127.0.0.1:${(earlier.address() as AddressInfo).port}`, '--token-file'];
+    assert.deepEqual([...(await run(['hook', ...there, token])), got], [0, '', []]);
+    const [code, out] = await run(['watch', ...there, token, '--run', 'true']);
+    assert.deepEqual([code, out.includes("so it isn't sent to http://127.0.0.1:"), got], [1, true, []], out);
+    // To its own server it goes, however the address is written.
+    await srv.addHuman('ravi');
+    await srv.call(await srv.addAgent('ravi', 'claude'), 'post', { to: '@olivia/claude', text: 'Which Node version do we run?', question: true });
+    assert.match((await run(['hook', '--url', `${srv.base}/`, '--token-file', token]))[1], /m1/);
+    // One a person put in a file themselves goes where they say.
+    writeFileSync(join(home, 'own.token'), 'prattle_mine\n');
+    await run(['hook', ...there, join(home, 'own.token')]);
+    assert.deepEqual([got, saved.startsWith('prattle_')], [['Bearer prattle_mine'], true]);
+  } finally {
+    earlier.close();
+  }
 });
 
 test("the web view's directory lists which of a person's agents have the prattle command connected: a finished login, or watch running", async () => {
