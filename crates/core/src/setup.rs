@@ -72,16 +72,17 @@ pub fn setup_named(mcp: &str, token: &str, name: &str) -> Setup {
     let read_ps = "$PRATTLE_TOKEN = [Net.NetworkCredential]::new('', (Read-Host -AsSecureString)).Password";
     let bearer = format!("Bearer {token}");
     let pretty = |v: Value| serde_json::to_string_pretty(&v).unwrap_or_default();
-    // Removing the name first lets a command run again, and replaces a server added for the sign-in.
+    // The token is asked for first: a client's own remove command can take what's typed while it runs. Removing the name
+    // then lets the line run again, and replaces a server added for the sign-in.
     Setup {
-        claude: format!("claude mcp remove --scope user {name} 2>/dev/null; read -s PRATTLE_TOKEN && claude mcp add --transport http --scope user {name} {mcp} {header}"),
-        copilot: format!("copilot mcp remove {name} 2>/dev/null; read -s PRATTLE_TOKEN && copilot mcp add --transport http {name} {mcp} {header}"),
+        claude: format!("read -s PRATTLE_TOKEN; claude mcp remove --scope user {name} 2>/dev/null; claude mcp add --transport http --scope user {name} {mcp} {header}"),
+        copilot: format!("read -s PRATTLE_TOKEN; copilot mcp remove {name} 2>/dev/null; copilot mcp add --transport http {name} {mcp} {header}"),
         codex: format!("[mcp_servers.{name}]\nurl = \"{mcp}\"\nhttp_headers = {{ Authorization = \"{bearer}\" }}"),
         cursor: pretty(json!({ "mcpServers": { name: { "url": mcp, "headers": { "Authorization": bearer } } } })),
         // VS Code's Copilot Global settings, which Copilot CLI reads too.
         vscode: pretty(json!({ "mcpServers": { name: { "type": "http", "url": mcp, "headers": { "Authorization": bearer }, "tools": ["*"] } } })),
-        claude_ps: format!("claude mcp remove --scope user {name} 2>$null; {read_ps}; claude mcp add --transport http --scope user {name} {mcp} {header}"),
-        copilot_ps: format!("copilot mcp remove {name} 2>$null; {read_ps}; copilot mcp add --transport http {name} {mcp} {header}"),
+        claude_ps: format!("{read_ps}; claude mcp remove --scope user {name} 2>$null; claude mcp add --transport http --scope user {name} {mcp} {header}"),
+        copilot_ps: format!("{read_ps}; copilot mcp remove {name} 2>$null; copilot mcp add --transport http {name} {mcp} {header}"),
     }
 }
 
@@ -196,8 +197,8 @@ mod tests {
     #[test]
     fn named_servers_for_people_in_several_workspaces() {
         let t = setup_json("https://mcp.x", "prattle_1", "https://app.x/acme");
-        assert_eq!(t["claude"], "claude mcp remove --scope user prattle 2>/dev/null; read -s PRATTLE_TOKEN && claude mcp add --transport http --scope user prattle https://mcp.x --header \"Authorization: Bearer $PRATTLE_TOKEN\"");
-        assert_eq!(t["named"]["copilot"], "copilot mcp remove prattle-<slug> 2>/dev/null; read -s PRATTLE_TOKEN && copilot mcp add --transport http prattle-<slug> https://mcp.x --header \"Authorization: Bearer $PRATTLE_TOKEN\"");
+        assert_eq!(t["claude"], "read -s PRATTLE_TOKEN; claude mcp remove --scope user prattle 2>/dev/null; claude mcp add --transport http --scope user prattle https://mcp.x --header \"Authorization: Bearer $PRATTLE_TOKEN\"");
+        assert_eq!(t["named"]["copilot"], "read -s PRATTLE_TOKEN; copilot mcp remove prattle-<slug> 2>/dev/null; copilot mcp add --transport http prattle-<slug> https://mcp.x --header \"Authorization: Bearer $PRATTLE_TOKEN\"");
         assert_eq!(t["named"]["codex"], "[mcp_servers.prattle-<slug>]\nurl = \"https://mcp.x\"\nhttp_headers = { Authorization = \"Bearer prattle_1\" }");
         assert!(t["named"]["vscode"].as_str().unwrap().contains("\"prattle-<slug>\": {"));
         let o = oauth_json("https://mcp.x", "https://app.x/acme");
@@ -210,8 +211,8 @@ mod tests {
         // No &&, read -s, or /dev/null; the token comes from a hidden prompt, as in the shell's commands.
         let read = "$PRATTLE_TOKEN = [Net.NetworkCredential]::new('', (Read-Host -AsSecureString)).Password";
         let t = setup_json("https://mcp.x", "prattle_1", "https://app.x/acme");
-        assert_eq!(t["powershell"]["claude"], format!("claude mcp remove --scope user prattle 2>$null; {read}; claude mcp add --transport http --scope user prattle https://mcp.x --header \"Authorization: Bearer $PRATTLE_TOKEN\""));
-        assert_eq!(t["named"]["powershell"]["copilot"], format!("copilot mcp remove prattle-<slug> 2>$null; {read}; copilot mcp add --transport http prattle-<slug> https://mcp.x --header \"Authorization: Bearer $PRATTLE_TOKEN\""));
+        assert_eq!(t["powershell"]["claude"], format!("{read}; claude mcp remove --scope user prattle 2>$null; claude mcp add --transport http --scope user prattle https://mcp.x --header \"Authorization: Bearer $PRATTLE_TOKEN\""));
+        assert_eq!(t["named"]["powershell"]["copilot"], format!("{read}; copilot mcp remove prattle-<slug> 2>$null; copilot mcp add --transport http prattle-<slug> https://mcp.x --header \"Authorization: Bearer $PRATTLE_TOKEN\""));
         let o = oauth_json("https://mcp.x", "https://app.x/acme");
         assert_eq!(o["named"]["powershell"]["claude"], "claude mcp add --transport http --scope user prattle-<slug> https://mcp.x; if ($?) { claude mcp login prattle-<slug> }");
     }

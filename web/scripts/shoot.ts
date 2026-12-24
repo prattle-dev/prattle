@@ -271,7 +271,7 @@ try {
     check((await dialog.getByLabel('Grok Build setup').textContent())?.includes(token) ?? false, 'the Grok Build settings carry the token');
     await dialog.getByRole('tab', { name: 'Copilot CLI' }).click();
     const copilot = (await dialog.getByLabel('Copilot CLI setup').textContent()) ?? '';
-    check(copilot.includes('read -s PRATTLE_TOKEN && ') && !copilot.includes(token), 'the Copilot CLI command asks for the token instead of carrying it');
+    check(copilot.startsWith('read -s PRATTLE_TOKEN; ') && !copilot.includes(token), 'the Copilot CLI command asks for the token instead of carrying it');
     await shoot(page, 'connect-agent');
     check((await meStatus(token)) === 200, 'the new token works');
     await dialog.getByRole('button', { name: 'Done' }).click();

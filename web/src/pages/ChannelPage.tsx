@@ -200,6 +200,7 @@ export function ChannelPage() {
       alone={alone}
       unconnected={!connected}
       ask={ask}
+      wake={!fresh}
       toolbar={toolbar}
       actions={actions}
       title={asks ? 'For you' : other ? `DM with @${other}` : `# ${channel}`}

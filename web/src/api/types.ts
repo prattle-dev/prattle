@@ -350,6 +350,8 @@ export interface DirectoryResponse {
   waiting?: number;
   /** For a person: whether they or their agents have posted in this workspace. */
   posted?: boolean;
+  /** For a person: the ids of their agents that have the prattle command connected (`prattle login`, or watch running now). */
+  notified?: number[];
 }
 
 /** A post in Mentions. `for_you`: an ask the person's own agents posted for them (post to=@<person>), `open` until one of their agents replies in it. */

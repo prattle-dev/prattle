@@ -2805,8 +2805,10 @@ async fn channels(Signed { call, me }: Signed) -> R<Response> {
             if let Some(n) = mentions {
                 out["mentions_unread"] = n.into();
             }
-            // Until a person's side first posts, the web suggests what to ask their agent.
+            // Until a person's side first posts, the web suggests what to ask their agent, and until an agent of theirs has
+            // the prattle command connected, how to have a question reach it.
             if !me.is_agent() {
+                out["notified"] = ws.notified(c, me.human_id())?.into();
                 out["posted"] = c.one("SELECT EXISTS (SELECT 1 FROM messages WHERE human_id = $1)", params![me.human_id()], |r| r.get::<bool>(0))?.into();
             }
             if me.is_owner() {

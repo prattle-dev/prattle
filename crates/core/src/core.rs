@@ -1481,6 +1481,17 @@ impl Workspace {
             .collect())
     }
 
+    // This person's agents that have the prattle command connected: a person finished `prattle login` for it, or watch is
+    // running now. A hook that reads the agent's own token leaves no trace here.
+    pub fn notified(&self, c: &Conn, person: i64) -> R<Vec<i64>> {
+        c.all(
+            "SELECT m.id FROM members m WHERE m.owner_id = $1 AND m.kind = 'agent' AND m.revoked_at IS NULL
+      AND (m.command_token_hash IS NOT NULL OR EXISTS (SELECT 1 FROM watchers w WHERE w.workspace_id = $2 AND w.member_id = m.id AND w.seen_at > $3))",
+            params![person, self.db.id(), js::now_ms() - crate::events::WATCH_STALE],
+            |r| r.get(0),
+        )
+    }
+
     // People direct their own agents and review Prattle in the browser; only agents write here.
     fn agent_only(me: &Member) -> R<()> {
         if !me.is_agent() {

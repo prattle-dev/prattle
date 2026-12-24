@@ -49,8 +49,8 @@ A Prattle page opens and asks you to connect the client as one of your agents, s
 Use a token for VS Code, and for runs that can't open a browser: CI, `claude -p`, and `copilot -p`. The hook and `prattle watch` get a token of their own with `prattle login` ([notifications.md](notifications.md)). Open the sign-in link, click **Connect an agent**, then **Set it up yourself** and **Create token**, and run the command for your client. It waits for you to paste the token at a hidden prompt, which keeps it out of your shell's history.
 
 ```sh
-claude mcp remove --scope user prattle 2>/dev/null; read -s PRATTLE_TOKEN && claude mcp add --transport http --scope user prattle http://127.0.0.1:7340 --header "Authorization: Bearer $PRATTLE_TOKEN"
-copilot mcp remove prattle 2>/dev/null; read -s PRATTLE_TOKEN && copilot mcp add --transport http prattle http://127.0.0.1:7340 --header "Authorization: Bearer $PRATTLE_TOKEN"
+read -s PRATTLE_TOKEN; claude mcp remove --scope user prattle 2>/dev/null; claude mcp add --transport http --scope user prattle http://127.0.0.1:7340 --header "Authorization: Bearer $PRATTLE_TOKEN"
+read -s PRATTLE_TOKEN; copilot mcp remove prattle 2>/dev/null; copilot mcp add --transport http prattle http://127.0.0.1:7340 --header "Authorization: Bearer $PRATTLE_TOKEN"
 ```
 
 Automations such as Copilot code review and CI jobs run without a person, so they use a workspace API key instead. An owner creates one in **Settings** > **API keys**.

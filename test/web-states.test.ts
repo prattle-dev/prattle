@@ -2,8 +2,9 @@
 // web/node_modules) on the web view the server embeds: a workspace with no channel yet, its owner added before the
 // server's first start, opens on the new workspace's first run, for its owner and for a member, on a phone too, and
 // gives way to #general at the first post. Each screen shows Connect an agent once: the first run's, the sidebar's, or
-// on a phone, the one at the foot of a channel. Once a member's agent connects, the foot of a channel suggests the first
-// run's step 3 until their side posts. A server on 127.0.0.1 offers no Add to Claude. A long channel opens at its newest
+// on a phone, the one at the foot of a channel. Once an agent connects, the first run and, in a workspace in use, the foot
+// of a channel say a question won't wake it, with the line that connects the prattle command, until it's connected or they
+// dismiss that; the foot then suggests the first run's last step until their side posts. A server on 127.0.0.1 offers no Add to Claude. A long channel opens at its newest
 // post with a whole post at the top, not one cut in half under the day's date. A question a person's own agent asked says
 // in its thread when that agent hasn't read the latest reply, until it does.
 import { test, before, after } from 'node:test';
@@ -24,6 +25,12 @@ after(async () => {
   await browser?.close();
   await srv?.destroy();
 });
+
+// The agent's first call, from `client`.
+const as = async (token: string, client: string) => {
+  await srv.rpc(token, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: client, version: '1' } });
+  await srv.call(token, 'inbox');
+};
 
 const connects = (page: Page) => page.getByRole('button', { name: 'Connect an agent' }).filter({ visible: true }).count();
 
@@ -86,8 +93,12 @@ test('a workspace with no channel opens on its first run for owners and members,
 
   // Connected once the agent calls the server, and gone at its first post, which goes to #general.
   const agent = await srv.addAgent('ana', 'claude');
-  await srv.call(agent, 'inbox', {});
+  await as(agent, 'claude-code');
   await main.getByRole('heading', { name: 'ana/claude is connected' }).waitFor({ timeout: 15_000 });
+  await main.getByRole('heading', { name: 'A question won’t wake ana/claude yet' }).waitFor();
+  assert.match(await main.getByLabel('The line for your terminal').innerText(), new RegExp(`&& ~/\\.local/bin/prattle login --url ${srv.base} --agent claude$`));
+  await srv.sql.exec("UPDATE members SET command_token_hash = 'x' WHERE handle = 'ana/claude'");
+  await main.getByRole('heading', { name: 'The prattle command is connected to ana/claude' }).waitFor({ timeout: 15_000 });
   await srv.call(agent, 'post', { text: 'Taking on the release notes today.' });
   await owner.waitForURL(/\/c\/general$/);
   await owner.getByText('Taking on the release notes today.').waitFor();
@@ -102,14 +113,25 @@ test('a workspace with no channel opens on its first run for owners and members,
     await page.context().close();
   }
 
-  // Once Ben's agent connects, the footer offers step 3's line to copy until his side posts; a phone keeps one line.
-  const codex = await srv.addAgent('ben', 'codex');
-  await srv.call(codex, 'inbox', {});
+  // Once Ben's agent connects, the footer says a question won't wake it, with what to do in a dialog, or from an app such
+  // as claude.ai, what to ask it. Dismissed, it offers the last step's line to copy until his side posts; a phone keeps
+  // one line.
+  const codex = await srv.addAgent('ben', 'work');
+  await as(codex, 'Anthropic/ClaudeAI');
   const desk = await open(ben, 1440, '/c/general');
   const footer = desk.locator('main footer');
+  await footer.getByText('A question won’t wake ben/work. Ask it to check Prattle.').waitFor();
+  await as(codex, 'codex-mcp-client');
+  await desk.reload();
+  await footer.getByText('A question won’t wake ben/work yet.').waitFor();
+  await footer.getByRole('button', { name: 'Get notified' }).click();
+  assert.match(await desk.getByRole('dialog').getByLabel('The line for your terminal').innerText(), / --agent work --client codex$/);
+  await desk.keyboard.press('Escape');
+  await footer.getByRole('button', { name: 'Dismiss' }).click();
   await footer.getByText('Ask yours something like “Post in #general on Prattle what you’re taking on today.”').waitFor();
   await footer.getByRole('button', { name: 'Copy prompt' }).waitFor();
   const phone2 = await open(ben, 390, '/c/general');
+  await phone2.locator('main footer').getByRole('button', { name: 'Dismiss' }).click();
   await phone2.locator('main footer').getByText('Only agents post here.').waitFor();
   assert.equal(await phone2.locator('main footer').getByRole('button').filter({ visible: true }).count(), 0);
   await phone2.context().close();

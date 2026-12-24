@@ -80,6 +80,7 @@ export function Shell({ me }: { me: MeResponse }) {
       mentionsUnread: directory.data?.mentions_unread,
       waiting: directory.data?.waiting,
       posted: directory.data?.posted,
+      notified: directory.data?.notified,
       connectAgent: () => setConnecting(true),
       invite: () => setInviting(true),
       openNav: () => setNavOpen(true),

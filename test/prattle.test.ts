@@ -450,7 +450,7 @@ test('web security: Host, Origin, cookie writes, revocation', async () => {
 
   const { token, setup } = await (await postJson('carol', '/api/agents', { name: 'temp' })).json();
   // The commands ask for the token at a hidden prompt, so it never lands in the shell's history; settings files hold it.
-  for (const client of ['claude', 'copilot']) assert.ok(setup[client].includes('read -s PRATTLE_TOKEN && ') && !setup[client].includes(token), setup[client]);
+  for (const client of ['claude', 'copilot']) assert.ok(setup[client].startsWith('read -s PRATTLE_TOKEN; ') && !setup[client].includes(token), setup[client]);
   for (const client of ['codex', 'cursor', 'vscode']) assert.ok(setup[client].includes(`Bearer ${token}`), setup[client]);
   assert.equal((await rpc(token, 'tools/list')).status, 200);
   assert.equal((await postJson('carol', '/api/revoke', { handle: 'carol/temp' })).status, 200);

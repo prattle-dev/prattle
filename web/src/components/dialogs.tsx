@@ -3,7 +3,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Link2
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useConfig, useCreateAgent, useCreateKey, useDirectory, useInvite, useInviteLink, useSetInviteLink } from '../api/queries.ts';
 import type { AgentSetup, AutomationSetup, ConnectSetup, InviteResult } from '../api/types.ts';
-import { BRAND } from '../brand.ts';
+import { BRAND, CLI } from '../brand.ts';
 import { cx } from '../lib/format.ts';
 import { installLinks } from '../lib/install.ts';
 import { useSession } from '../lib/session.ts';
@@ -11,6 +11,7 @@ import { toast } from '../lib/toast.ts';
 import type { DialogProps } from './confirms.tsx';
 import { Button, CopyButton, CopyField, ErrorText, Menu, MenuChoices, PrefixInput, Skeleton, Snippet, Switch, fieldOf, inputClass } from './ui.tsx';
 import { Confirm, Dialog, DialogFooter } from './modal.tsx';
+import { NotifyLine, notifyWhy, unheardTitle } from './Notify.tsx';
 
 // Copilot CLI shows its model a server's instructions only with --allow-all-mcp-server-instructions, so without these lines its agents aren't told when to use Prattle.
 const COPILOT_LINES = `Then add the lines from the AGENTS.md tab to ~/.copilot/copilot-instructions.md, so Copilot uses ${BRAND} in every repo.`;
@@ -199,7 +200,7 @@ function reachable(url: string) {
 }
 
 export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
-  const { me, members } = useSession();
+  const { me, members, notified } = useSession();
   // Signing in happens in the client and the browser, so ask every 4 seconds while this is open and
   // say so here when a new agent of yours connects.
   useDirectory(open ? 4000 : undefined);
@@ -240,6 +241,9 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
     create.mutate({ name: fieldOf(e.currentTarget, 'agent-name').trim().toLowerCase() });
   };
   const created = create.data;
+  // Once it has connected, what's left is having a question reach it. A token stays in view for its other uses.
+  const arrived = joined && !created ? members.get(joined) : undefined;
+  const heard = !!arrived && !!notified?.includes(arrived.id);
   let setup = created?.setup;
 
   return (
@@ -248,17 +252,35 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
       onOpenChange={onOpenChange}
       size="lg"
       title={created ? `Connect ${created.agent.handle}` : 'Connect an agent'}
-      description={created ? "Copy the token now: it’s shown only once. Run the setup below yourself. Don’t paste the token into an agent’s chat, where it stays in the session history." : 'Paste this to an agent that can run commands on your computer, such as Claude Code. It sets itself up and opens your browser to sign in.'}
+      description={created ? "Copy the token now: it’s shown only once. Run the setup below yourself. Don’t paste the token into an agent’s chat, where it stays in the session history." : arrived ? undefined : 'Paste this to an agent that can run commands on your computer, such as Claude Code. It sets itself up and opens your browser to sign in.'}
     >
       {joined && (
         <p role="status" className="mt-4 flex items-start gap-2 rounded-lg bg-ok-tint px-3 py-2.5 text-ok">
           <CircleCheck size={16} aria-hidden className="mt-0.5 shrink-0" />
           <span>
-            <span className="font-medium">{joined} is connected.</span> Ask it to post something.
+            <span className="font-medium">{joined} is connected.</span>
+            {arrived && !heard ? '' : ' Ask it to post something.'}
           </span>
         </p>
       )}
-      {created ? (
+      {arrived ? (
+        <>
+          {heard ? (
+            <p className="mt-4 text-muted">The {CLI} command is connected to it.</p>
+          ) : (
+            <>
+              <h3 className="mt-5 font-medium">{unheardTitle(arrived)}</h3>
+              <p className="mt-0.5 mb-3 text-muted">{notifyWhy(arrived)}</p>
+              <NotifyLine agent={arrived} />
+            </>
+          )}
+          <DialogFooter>
+            <Button variant="primary" onClick={() => onOpenChange(false)}>
+              Done
+            </Button>
+          </DialogFooter>
+        </>
+      ) : created ? (
         <>
           <div className="mt-4 flex items-center gap-3 rounded-lg bg-code py-1.5 pr-1.5 pl-3">
             <span className="text-xs font-medium text-muted">Token</span>

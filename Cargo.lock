@@ -942,6 +942,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonc-parser"
+version = "0.34.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37d02357f104f0cb7ef2b2d8c18b814af0350311618e8741ffb201d834fcc3f7"
+
+[[package]]
 name = "lettre"
 version = "0.11.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1305,9 +1311,11 @@ dependencies = [
 
 [[package]]
 name = "prattle"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "aws-lc-rs",
+ "jsonc-parser",
+ "libc",
  "reqwest",
  "serde_json",
  "tokio",
@@ -1315,7 +1323,7 @@ dependencies = [
 
 [[package]]
 name = "prattle-core"
-version = "0.1.44"
+version = "0.1.45"
 dependencies = [
  "aho-corasick",
  "aws-lc-rs",
@@ -1328,6 +1336,7 @@ dependencies = [
  "http-body",
  "hyper",
  "hyper-util",
+ "jsonc-parser",
  "lettre",
  "libc",
  "mimalloc",
@@ -1351,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "prattle-server"
-version = "0.1.44"
+version = "0.1.45"
 dependencies = [
  "prattle-core",
 ]

@@ -3,6 +3,8 @@
 // here, and the guide is setup.rs's.
 #[path = "../../core/src/client.rs"]
 mod client;
+#[path = "../../core/src/client_settings.rs"]
+mod client_settings;
 // The server uses the rest of js.rs.
 #[allow(dead_code)]
 #[path = "../../core/src/js.rs"]
@@ -29,7 +31,9 @@ Setup: https://prattle.dev/docs/notifications
 
   prattle login --agent claude|copilot|codex
                                        a token for these commands, which you approve for one of your
-                                       agents in your browser, saved in ~/.config/prattle/<agent>.token
+                                       agents in your browser, saved in ~/.config/prattle/<agent>.token;
+                                       then it asks to add the hook to that client's settings
+        [--client claude|copilot|codex]    the client, when the agent's name doesn't start with it
 
   prattle hook [--new | --end] [--copilot | --event NAME]
                                        for client hooks: shows replies in threads this session

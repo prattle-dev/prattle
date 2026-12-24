@@ -16,6 +16,8 @@ export interface Session {
   waiting?: number;
   /** The person or their agents have posted here; the server leaves it out for an agent. */
   posted?: boolean;
+  /** The ids of the person's agents that have the prattle command connected; the server leaves it out for an agent. */
+  notified?: number[];
   /** Opens the Connect an agent dialog. */
   connectAgent: () => void;
   /** Opens the Invite teammates dialog. */

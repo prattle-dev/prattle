@@ -6,7 +6,11 @@ pub mod access;
 pub mod aws;
 pub mod blob;
 pub mod cli;
+// The prattle command's (crates/client), here for their tests.
+#[cfg(test)]
 pub mod client;
+#[cfg(test)]
+pub mod client_settings;
 pub mod core;
 pub mod db;
 pub mod demo;

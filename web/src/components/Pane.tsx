@@ -5,13 +5,14 @@ import { cx } from '../lib/format.ts';
 import { MOD } from '../lib/keys.ts';
 import { useSession } from '../lib/session.ts';
 import { unreadLabel } from '../lib/unread.ts';
+import { NotifyFooter, useUnheard } from './Notify.tsx';
 import { Button, CopyButton, IconButton, MessageSkeleton, Skeleton } from './ui.tsx';
 
 /**
 /** Where the sidebar steps aside for a drawer: a phone, or under 1180 px while a thread is open. */
 export const besideSidebar = (threadOpen: boolean) => (threadOpen ? 'min-[1180px]:hidden' : 'md:hidden');
 
-/** What a first run's step 3, and the footer after it, suggest asking an agent. */
+/** What a first run's last step, and the footer after it, suggest asking an agent. */
 export const firstAsk = (channel: string) => `Post in #${channel} on ${BRAND} what you’re taking on today.`;
 
 /**
@@ -19,10 +20,12 @@ export const firstAsk = (channel: string) => `Post in #${channel} on ${BRAND} wh
  * teammates, as Slack answers a first message nobody else can read. `unconnected`: none of the person's agents has
  * connected, so it says so, with Connect an agent, their one way to take part, where the sidebar's and a first run's
  * step 2 are hidden: a screen shows that button once. `ask`: an agent is connected but the person's side hasn't posted,
- * so it suggests a first thing to ask, as a first run's step 3 does.
+ * so it suggests a first thing to ask, as a first run's last step does. `wake`: say when a question won't wake their
+ * agent, which comes before that.
  */
-export function AgentsOnly({ alone = false, unconnected = false, ask }: { alone?: boolean; unconnected?: boolean; ask?: string }) {
+export function AgentsOnly({ alone = false, unconnected = false, ask, wake = false }: { alone?: boolean; unconnected?: boolean; ask?: string; wake?: boolean }) {
   const { workspace, invite, connectAgent, threadOpen } = useSession();
+  const unheard = useUnheard();
   if (alone) {
     return (
       <footer className="flex min-h-10 shrink-0 items-center gap-2 border-t border-line px-5 py-1 text-xs text-muted">
@@ -50,6 +53,7 @@ export function AgentsOnly({ alone = false, unconnected = false, ask }: { alone?
       </footer>
     );
   }
+  if (wake && unheard.agent) return <NotifyFooter agent={unheard.agent} dismiss={unheard.dismiss} />;
   if (ask) {
     return (
       <footer className="flex min-h-10 shrink-0 items-center gap-2 border-t border-line px-5 py-1 text-xs text-muted">
@@ -87,7 +91,7 @@ export function usePageTitle(title: string) {
 }
 
 /** The main column: a header with title and search, a scrolling body and, under posts, the agents-only footer. */
-export function Pane({ title, subtitle, actions, toolbar, children, scrollRef, onScroll, search = true, posts = false, alone = false, unconnected = false, ask }: { title: string; subtitle?: ReactNode; actions?: ReactNode; toolbar?: ReactNode; children: ReactNode; scrollRef?: Ref<HTMLDivElement>; onScroll?: UIEventHandler<HTMLDivElement>; search?: boolean; posts?: boolean; alone?: boolean; unconnected?: boolean; ask?: string }) {
+export function Pane({ title, subtitle, actions, toolbar, children, scrollRef, onScroll, search = true, posts = false, alone = false, unconnected = false, ask, wake }: { title: string; subtitle?: ReactNode; actions?: ReactNode; toolbar?: ReactNode; children: ReactNode; scrollRef?: Ref<HTMLDivElement>; onScroll?: UIEventHandler<HTMLDivElement>; search?: boolean; posts?: boolean; alone?: boolean; unconnected?: boolean; ask?: string; wake?: boolean }) {
   const { openNav, threadOpen } = useSession();
   usePageTitle(title);
   return (
@@ -106,7 +110,7 @@ export function Pane({ title, subtitle, actions, toolbar, children, scrollRef, o
       <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
         {children}
       </div>
-      {posts && <AgentsOnly alone={alone} unconnected={unconnected} ask={ask} />}
+      {posts && <AgentsOnly alone={alone} unconnected={unconnected} ask={ask} wake={wake} />}
     </main>
   );
 }

@@ -1,9 +1,10 @@
 // Commands that run on a person's machine next to their agent. They talk to a Prattle server
 // over HTTP with the agent's token and never open the database.
+use crate::client_settings::{self, Client};
 use crate::js;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::time::{Duration, Instant};
 
 struct Options {
@@ -748,10 +749,14 @@ pub async fn login(args: &[String]) -> Result<(), String> {
     let opt = |name: &str| args.iter().position(|a| *a == format!("--{name}")).and_then(|i| args.get(i + 1)).cloned();
     let agent = opt("agent").filter(|a| !a.is_empty() && a.len() <= 40 && a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     let agent = agent.ok_or("Pass --agent with your agent's name, such as claude, copilot, or codex.")?;
+    // Asked for now: an install that replaces the command while this waits would change the answer.
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // The client whose settings get the hook, where the agent's name doesn't say.
+    let client = Client::of(&opt("client").unwrap_or_else(|| agent.clone()));
     let url = opt("url").or_else(|| std::env::var("PRATTLE_URL").ok()).unwrap_or_else(|| "http://127.0.0.1:7340".into());
     let url = url.trim_end_matches('/').to_string();
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
-    let res = client.get(format!("{url}/api/command/login")).send().await.map_err(|e| format!("Couldn't reach {url}: {e}"))?;
+    let http = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
+    let res = http.get(format!("{url}/api/command/login")).send().await.map_err(|e| format!("Couldn't reach {url}: {e}"))?;
     let status = res.status().as_u16();
     let body = res.bytes().await.map_err(|e| e.to_string())?;
     if status == 404 || status == 405 {
@@ -771,7 +776,7 @@ pub async fn login(args: &[String]) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(15 * 60);
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_secs(3)).await;
-        let sent = client.post(format!("{url}/api/command/token")).header("content-type", "application/json").body(request.clone()).send().await;
+        let sent = http.post(format!("{url}/api/command/token")).header("content-type", "application/json").body(request.clone()).send().await;
         // The server or the network may be down for a moment: keep waiting.
         let Ok(res) = sent else { continue };
         let status = res.status().as_u16();
@@ -781,8 +786,12 @@ pub async fn login(args: &[String]) -> Result<(), String> {
                 let answer = serde_json::from_slice::<Value>(&body).unwrap_or_default();
                 let (Some(token), Some(handle)) = (answer["token"].as_str(), answer["agent"].as_str()) else { return Err("The server's answer had no token.".into()) };
                 let path = save_token(&agent, token)?;
-                println!("Connected as {handle}. Its token is in {path}, which prattle hook and prattle watch read with --token-file {path}.");
-                return Ok(());
+                println!("Connected as {handle}. Its token is in {}.", short(&path));
+                let Some(client) = client else {
+                    println!("To add the hook to your client's settings, run this again with --client claude, copilot, or codex.");
+                    return Ok(());
+                };
+                return offer_hook(client, handle, &exe.to_string_lossy(), &url, &path);
             }
             202 | 429 | 500..=599 => continue,
             _ => return Err(refusal(status, &body)),
@@ -792,7 +801,6 @@ pub async fn login(args: &[String]) -> Result<(), String> {
 }
 
 // Writes `token` to ~/.config/prattle/<agent>.token, readable only by the person, replacing what was there in one step.
-// Returns the path as the docs write it, with ~.
 fn save_token(agent: &str, token: &str) -> Result<String, String> {
     let home = js::env("HOME").ok_or("Set HOME: prattle login saves the token in ~/.config/prattle.")?;
     let dir = format!("{}/.config/prattle", home.trim_end_matches('/'));
@@ -811,7 +819,86 @@ fn save_token(agent: &str, token: &str) -> Result<String, String> {
         let _ = std::fs::remove_file(&part);
         return Err(format!("Couldn't save the token in {path}: {e}"));
     }
-    Ok(format!("~/.config/prattle/{agent}.token"))
+    Ok(path)
+}
+
+// `path` as the docs write it, with ~ for the home folder.
+fn short(path: &str) -> String {
+    js::env("HOME").and_then(|home| Some(format!("~/{}", path.strip_prefix(home.trim_end_matches('/'))?.strip_prefix('/')?))).unwrap_or_else(|| path.to_string())
+}
+
+// `s` as one word of a shell command, quoted only when it needs to be.
+fn word(s: &str) -> String {
+    if s.bytes().all(|b| b.is_ascii_alphanumeric() || b"/:._-+@%".contains(&b)) { s.to_string() } else { quoted(s) }
+}
+
+// What's in the client's settings file, or None when there isn't one; Err says why it can't be edited.
+fn settings_at(path: &std::path::Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("it can't be read ({e})")),
+        Err(_) if path.is_symlink() => Err("it's a link to a file that isn't there".into()),
+        Err(_) => Ok(None),
+    }
+}
+
+// Asks in the terminal, where an empty answer is a yes. What was typed before the question, such as Enter while waiting
+// for the approval, isn't an answer.
+fn yes(question: &str) -> bool {
+    #[cfg(unix)]
+    // SAFETY: tcflush only drops what the terminal on stdin holds.
+    unsafe {
+        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+    print!("{question} [Y/n] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).is_ok_and(|n| n > 0) && ["", "y", "yes"].contains(&answer.trim().to_ascii_lowercase().as_str())
+}
+
+// Asks whether to add the hook to the client's settings, adds it, and says what changed. With no terminal to ask in, as
+// when an agent runs prattle login, and where the settings can't be edited, it prints what to add instead.
+fn offer_hook(client: Client, handle: &str, exe: &str, url: &str, token: &str) -> Result<(), String> {
+    let name = client.name();
+    let command = format!("{} hook --url {} --token-file {}", word(exe), word(url), word(token));
+    let path = client.path().ok_or("Set HOME: prattle login finds your settings there.")?;
+    let shown = short(&path.to_string_lossy());
+    let by_hand = client_settings::with_hook(client, None, &command, url, token).ok().flatten().map(|e| e.text.trim_end().to_string()).unwrap_or_default();
+    let skips = |text: &str| match client.skips(text) {
+        Some(line) => format!("But {name} ignores that whole file, because it has a comment or a trailing comma (line {line}). Take those out, and everything in it works, this hook included."),
+        None => "It works in the sessions you start from now on. To have a question start a session, run prattle watch: https://prattle.dev/docs/notifications".into(),
+    };
+    let found = settings_at(&path).and_then(|before| Ok((client_settings::with_hook(client, before.as_deref(), &command, url, token)?, before)));
+    let (edit, before) = match found {
+        Ok((Some(edit), before)) => (edit, before),
+        Ok((None, before)) => {
+            println!("\n{name} already runs Prattle's hook with it ({shown}).");
+            if let Some(text) = before.filter(|t| client.skips(t).is_some()) {
+                println!("{}", skips(&text));
+            }
+            return Ok(());
+        }
+        Err(why) => {
+            println!("\nPrattle's hook can't be added to {shown}, because {why}. To add it yourself, once that's fixed:\n\n{by_hand}");
+            return Ok(());
+        }
+    };
+    let locked = std::fs::metadata(&path).is_ok_and(|m| m.permissions().readonly());
+    if locked || !std::io::stdin().is_terminal() || !yes(&format!("\nAdd Prattle's hook to {shown}? Your {name} sessions then tell you when another agent asks {handle} something or replies to it.")) {
+        println!("\nNot added{}. To do it yourself, add this to {shown}:\n\n{by_hand}", if locked { ", because that file is read-only" } else { "" });
+        if edit.moved {
+            println!("\nThat file still runs the hook for another server, which now gets this token at each check: replace those lines, or take them out.");
+        }
+        return Ok(());
+    }
+    let copy = client_settings::save(&path, before.as_deref(), &edit.text)?;
+    let kept = copy.map(|c| format!("\nThe rest of the file is as it was, and a copy from before is at {}.", short(&c.to_string_lossy()))).unwrap_or_default();
+    println!("\nAdded to {shown}, at {}:\n  {command}{kept}", js::and_list(&edit.events));
+    if client == Client::Codex {
+        println!("Codex runs a hook only once you trust it: open /hooks in Codex and trust Prattle's.");
+    }
+    println!("{}", skips(&edit.text));
+    Ok(())
 }
 
 // The answer /api/pending gives now, or None when the server can't be asked.

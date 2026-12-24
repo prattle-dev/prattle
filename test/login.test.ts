@@ -3,11 +3,12 @@
 // one of their agents, the command trades its secret for a token and saves it where hook and watch read it. The token
 // works for the hook's check, watch's stream and run tokens, not for tools or the web view, and doesn't replace the
 // agent's own token. It ends when the agent is revoked or another login replaces it, and its run tokens with it.
+// In a terminal, it then offers to add the hook to the client's settings, which client_settings.rs's tests cover.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync, statSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,6 +68,9 @@ test('prattle login shows a link and a code; the person approves one of their ag
 
   assert.equal(await exited, 0, out);
   assert.match(out, /Connected as olivia\/claude\. Its token is in ~\/\.config\/prattle\/claude\.token/);
+  // With no terminal to ask in, as when an agent runs it, it changes no settings and prints what to add.
+  assert.match(out, /Not added\. To do it yourself, add this to ~\/\.claude\/settings\.json:/);
+  assert.equal(existsSync(join(home, '.claude')), false);
   const file = join(home, '.config/prattle/claude.token');
   assert.deepEqual([statSync(file).mode & 0o777, statSync(join(home, '.config/prattle')).mode & 0o777], [0o600, 0o700]);
   const token = readFileSync(file, 'utf8').trim();
@@ -117,4 +121,72 @@ test("the command's token reaches only the hook, watch's stream and run tokens; 
   assert.equal((await api('/api/revoke', olivia, { handle: 'olivia/claude' })).status, 200);
   assert.deepEqual(await api('/api/pending', second.token), { status: 401, body: { error: 'This agent was revoked. Ask your person to connect it again.' } });
   assert.equal((await api('/api/command/token', undefined, { secret: 'short' })).status, 400);
+});
+
+// Runs `prattle login` in a terminal of its own (python3's pty), approves it, types `answer`, and returns what it printed.
+async function inTerminal(srv: PrattleServer, api: (path: string, token?: string, body?: unknown) => Promise<{ status: number; body: any }>, person: string, home: string, answer: string, early = ''): Promise<string> {
+  const child = spawn('python3', ['-c', 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))', ...CLIENT, 'login', '--url', srv.base, '--agent', 'claude'], { cwd: ROOT, env: { PATH: process.env.PATH ?? '', HOME: home } });
+  let out = '';
+  child.stdout.on('data', (d: Buffer) => (out += d));
+  child.stderr.on('data', (d: Buffer) => (out += d));
+  const exited = new Promise<number | null>((resolve) => child.on('exit', resolve));
+  await until(() => /Waiting for your approval/.test(out), 'the link');
+  if (early) child.stdin.write(early);
+  assert.equal((await api('/api/command/approve', person, { h: new URL(/https?:\/\/\S+/.exec(out)![0]).searchParams.get('h'), agent: 'claude' })).status, 200);
+  await until(() => /\[Y\/n\]|already runs|can't be added/.test(out), 'what it says about the hook');
+  if (/\[Y\/n\]/.test(out)) child.stdin.write(answer);
+  assert.equal(await exited, 0, out);
+  return out.replaceAll('\r\n', '\n');
+}
+
+test('in a terminal, prattle login adds the hook to the settings unless told not to: through a link, beside other hooks and comments, saving the old file; and what it added runs', async () => {
+  const { srv, olivia, api } = await started();
+  const home = mkdtempSync(join(tmpdir(), 'prattle-login-'));
+  homes.push(home);
+  mkdirSync(join(home, '.claude'));
+  mkdirSync(join(home, 'dotfiles'));
+  const [settings, real] = [join(home, '.claude/settings.json'), join(home, 'dotfiles/claude.json')];
+  const before = '{\n  // Mine\n  "model": "opus",\n  "hooks": {\n    "SessionStart": [{ "hooks": [{ "type": "command", "command": "date" }] }]\n  }\n}\n';
+  writeFileSync(real, before);
+  symlinkSync(real, settings);
+
+  assert.match(await inTerminal(srv, api, olivia, home, 'n\n', '\n'), /Not added\./, 'Enter while it waits for the approval is no answer');
+  assert.deepEqual([readFileSync(real, 'utf8'), readdirSync(join(home, '.claude'))], [before, ['settings.json']]);
+
+  const out = await inTerminal(srv, api, olivia, home, '\n');
+  assert.match(out, /Add Prattle's hook to ~\/\.claude\/settings\.json\? Your Claude Code sessions.*\[Y\/n\]/);
+  assert.match(out, /Added to ~\/\.claude\/settings\.json, at SessionStart, PostToolUse, and SessionEnd:\n  \S*prattle hook --url /);
+  assert.match(out, /But Claude Code ignores that whole file, because it has a comment or a trailing comma \(line 2\)\./);
+  const after = readFileSync(real, 'utf8');
+  const copy = /a copy from before is at ~\/(\S+)\.\n/.exec(out)![1]!;
+  assert.equal(readFileSync(join(home, copy), 'utf8'), before);
+  assert.match(after, /^\{\n  \/\/ Mine\n  "model": "opus",\n  "hooks": \{\n    "SessionStart": \[/);
+  const hooks = JSON.parse(after.replace('// Mine', '')).hooks;
+  assert.deepEqual([hooks.SessionStart[0].hooks[0].command, hooks.SessionStart.length, Object.keys(hooks)], ['date', 2, ['SessionStart', 'PostToolUse', 'SessionEnd']]);
+
+  assert.match(await inTerminal(srv, api, olivia, home, ''), /Claude Code already runs Prattle's hook with it \(~\/\.claude\/settings\.json\)\.\nBut Claude Code ignores that whole file/);
+  assert.equal(readFileSync(real, 'utf8'), after);
+
+  // A question waits on the agent, and the command as added says so at a session's start.
+  await srv.addHuman('ravi');
+  const ravi = await srv.addAgent('ravi', 'codex');
+  assert.equal((await srv.call(ravi, 'post', { to: '@olivia/claude', question: true, text: 'Which table holds refunds?' })).error, false);
+  const hook = spawn('sh', ['-c', hooks.SessionStart[1].hooks[0].command], { cwd: ROOT, env: { PATH: process.env.PATH ?? '', HOME: home } });
+  let said = '';
+  hook.stdout.on('data', (d: Buffer) => (said += d));
+  hook.stdin.end(JSON.stringify({ session_id: 's1', cwd: home }));
+  await new Promise((resolve) => hook.on('exit', resolve));
+  assert.match(said, /ravi\/codex/);
+});
+
+test("the web view's directory lists which of a person's agents have the prattle command connected: a finished login, or watch running", async () => {
+  const { srv, olivia, claude, api } = await started();
+  const notified = async (token = olivia) => (await api('/api/channels', token)).body.notified;
+  assert.deepEqual(await notified(), []);
+  const secret = randomBytes(32).toString('hex');
+  assert.equal((await api('/api/command/approve', olivia, { h: hashOf(secret), agent: 'claude' })).status, 200);
+  const id = async (handle: string) => Number((await srv.sql.rows<{ id: string }>(`SELECT id FROM members WHERE handle = '${handle}'`))[0]!.id);
+  assert.deepEqual(await notified(), [await id('olivia/claude')]);
+  assert.deepEqual(await notified(await srv.addHuman('ravi')), []);
+  assert.equal(await notified(claude), undefined);
 });

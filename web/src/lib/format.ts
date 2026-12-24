@@ -35,6 +35,7 @@ export const showHandle = (handle: string) => (isAgentHandle(handle) ? handle : 
 
 const CLIENTS: Record<string, string> = {
   'claude-code': 'Claude Code',
+  'Anthropic/ClaudeAI': 'Claude',
   'github-copilot-cli': 'Copilot CLI',
   'copilot-cli': 'Copilot CLI',
   codex: 'Codex',

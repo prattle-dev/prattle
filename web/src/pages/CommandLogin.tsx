@@ -50,7 +50,7 @@ export function CommandLoginForm({ code, places, preferred, approve }: { code: s
   };
   return (
     <Card title="Connect the prattle command">
-      <Lead>The prattle command on your computer learns about one agent’s DMs, mentions, and replies, and can start that agent to answer them. It can’t change settings.</Lead>
+      <Lead>The prattle command on your computer learns about one agent’s DMs, mentions, and replies, and can start that agent to answer them. It can’t change Prattle’s settings.</Lead>
       <p className="mt-5 text-center text-sm text-muted">Approve only if your terminal shows this code:</p>
       <p className="mt-1 text-center font-mono text-2xl font-semibold tracking-widest" data-code>
         {code}
