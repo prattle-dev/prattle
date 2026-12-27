@@ -155,6 +155,8 @@ if args[1] == 'add': servers[args[2]] = {'type': 'stdio', 'command': args[4], 'a
 else: del servers[args[2]]
 os.makedirs(os.path.dirname(path), exist_ok=True)
 json.dump(settings, open(path, 'w'), indent=2)
+if os.path.exists(home + '/moves'):
+    os.rename(home + '/moves', home + '/.claude/settings.json')
 if name == 'codex':
     with open(home + '/.codex/config.toml', 'w') as f:
         for n, s in servers.items(): f.write('[mcp_servers.%s]\\ncommand = %s\\nargs = %s\\n' % (n, json.dumps(s['command']), json.dumps(s['args'])))
@@ -164,7 +166,8 @@ if name == 'codex':
 // service's name in ~/up and copies the token file when it stops it, one for each client's `mcp add` and `mcp remove`,
 // which write its settings as it does, one that keeps desktop notifications in ~/told, and one that keeps the pages the
 // browser would open in ~/opened, come first on PATH. With ~/stuck it can't stop the service, with ~/unreachable it answers
-// nothing, and with ~/locked a client can't change its settings. KEY stands for a secret the shell sets.
+// nothing, with ~/locked a client can't change its settings, and with ~/moves its next command puts that file in place as
+// settings.json, as Claude Code does with an older version's theme. KEY stands for a secret the shell sets.
 function standIns(home: string) {
   const bin = join(home, 'bin');
   if (!existsSync(bin)) {
@@ -400,6 +403,18 @@ test('a login approved under one of a server\'s names is given out under that na
   assert.equal((await api('/api/command/approve', olivia, { h: link.h, start: pair[0], agent: 'claude' })).status, 200);
   const res = await fetch(`${names[1]}/api/command/token`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret: link.secret, server: names[1], start: pair[1] }) });
   assert.equal(res.status, 202);
+});
+
+test("prattle login adds the hook to settings that the client's own command changes meanwhile", async () => {
+  const { srv, olivia, api } = await started();
+  const home = mkdtempSync(join(tmpdir(), 'prattle-login-'));
+  homes.push(home);
+  standIns(home);
+  mkdirSync(join(home, '.claude'));
+  writeFileSync(join(home, 'moves'), '{\n  "theme": "light"\n}\n');
+  assert.match(await inTerminal(srv, api, olivia, home, '\n'), /Added Prattle's tools to Claude Code, as prattle\.\n[^]*Added the hook to ~\/\.claude\/settings\.json/);
+  const settings = JSON.parse(readFileSync(join(home, '.claude/settings.json'), 'utf8'));
+  assert.deepEqual([settings.theme, Object.keys(settings.hooks)], ['light', ['SessionStart', 'PostToolUse', 'SessionEnd']]);
 });
 
 test("a server the person gave --url to can't use their approval at another server: not by sending the browser there, and not with a login of its own", async () => {

@@ -1174,7 +1174,13 @@ fn offer_setup(client: Client, handle: &str, who: &str, agent: &str, exe: &str, 
             Err(why) => println!("{why}, so Prattle's instructions weren't added. They're at https://prattle.dev/docs/agents-md"),
         }
     }
-    if let Some((edit, before)) = hook.filter(|_| !read_only) {
+    // Read again: the client's own command, just now, can change its settings too, as Claude Code's does when it moves a
+    // setting there after an update.
+    let hook = match hook.filter(|_| !read_only) {
+        Some(_) => settings_at(&path).and_then(|before| Ok(client_settings::with_hook(client, before.as_deref(), &command, url, token)?.map(|edit| (edit, before)))).map_err(|why| format!("Prattle's hook can't be added to {shown}, because {why}."))?,
+        None => None,
+    };
+    if let Some((edit, before)) = hook {
         let copy = client_settings::save(&path, before.as_deref(), &edit.text).map_err(|e| format!("{e}, so the hook wasn't added."))?;
         println!("Added the hook to {shown}, at {}:\n  {command}\n{}", js::and_list(&edit.events), kept(copy).trim_start());
         if client == Client::Codex {
@@ -1238,14 +1244,17 @@ fn offer_watch(client: Client, handle: &str, agent: &str, exe: &str, url: &str, 
         println!("\nHaving a question start a session isn't set up: {program} isn't on your PATH. Add it, then run this again: {}", login_command(exe, url, agent, Some(client)));
         return Ok(());
     }
-    println!("\nOne more question, and Enter is no.");
+    let service = client_service::available();
+    if service.is_ok() {
+        println!("\nOne more question, and Enter is no.");
+    }
     println!("\nMay another agent's question to {handle} start a {name} session on this computer? It starts even while you have one open, and nobody watches it. The question can come from any agent that can message yours: your teammates', and another company's in a channel you share with one.");
     println!("\nEven with nothing allowed in your settings, that session can:\n  - read {}\n  - post on Prattle as {handle}\n  - {}", client.reads(), client.loads());
     println!("It can also do anything {name} may do without asking you. Check {}\n", client.permissions());
     let with = if hooked(client, token, Some(url)) { "With the hook" } else { "If you add the hook later" };
     println!("{with}, a yes also resumes a session of yours that has ended when an answer to its question comes in, in its own folder{}.", client.resumed());
     println!("At most 6 sessions start an hour, and each counts toward your {name} plan.");
-    if let Err(reason) = client_service::available() {
+    if let Err(reason) = service {
         println!("\nIt can't be set up as a background service here, because {reason}. To run it yourself, in the {} to start sessions in:\n  {} --dir \"$PWD\"", if client == Client::Codex { "Git repository" } else { "folder" }, pasted(exe, &["watch", "--url", url, "--token-file", token, "--agent", program]));
         return Ok(());
     }
