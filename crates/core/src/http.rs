@@ -591,6 +591,27 @@ fn client_ip(peer: Option<IpAddr>, headers: &HeaderMap, trusted: &[Cidr]) -> Str
     client
 }
 
+// The client's address (client_ip) where it can be told: after a ? when a proxy hid it, since every client then has the
+// proxy's, or when the client itself sent an X-Forwarded-For (oauth.rs Started).
+// From a proxy, it's the client's only as the first address in X-Forwarded-For, before any proxy's, and no trusted proxy's
+// own. With no word of a proxy there still was one when `own`, this server's address, is https, which only a proxy gives
+// it, when the connection is a trusted proxy's, or when a request sent to another name than this machine's comes from this
+// machine. One that says nothing and isn't trusted, before a server on plain http, can't be told from a client.
+pub fn known_ip(req: &Req, own: &str) -> String {
+    known_client(req, own, TRUSTED.get().map_or(&[][..], Vec::as_slice))
+}
+
+fn known_client(req: &Req, own: &str, trusted: &[Cidr]) -> String {
+    let unsure = format!("?{}", req.ip);
+    let Ok(ip) = req.ip.parse::<IpAddr>() else { return unsure };
+    let first = req.headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()?.split(',').next()?.trim().parse::<IpAddr>().ok()).map(|h| h.to_canonical());
+    let host = req.header("host").and_then(|h| reqwest::Url::parse(&format!("http://{h}")).ok());
+    let direct = !own.starts_with("https:") && !["x-forwarded-for", "forwarded", "x-real-ip"].iter().any(|h| req.headers.contains_key(*h));
+    let here = ip.is_loopback() && host.is_some_and(|h| crate::login::here(&h));
+    let known = first == Some(ip) && !trusts(ip, trusted) || direct && (here || !trusts(ip, trusted));
+    if known { req.ip.clone() } else { unsure }
+}
+
 // Whether a request came through CloudFront: a trusted proxy (the load balancer) put the address that
 // reached it last in X-Forwarded-For, and that's one of CloudFront's. Anyone can reach the load balancer
 // directly and send any header, so CloudFront's viewer-location headers are believed only then.
@@ -1510,7 +1531,7 @@ async fn hook_check(s: &Arc<Server>, req: &Req, token: String) -> R<Response> {
         return Ok(json_res(200, &answer, &[]));
     }
     let ws = s.ws.clone();
-    let why = blocking(move || ws.db.read(|c| ws.auth_failure(c, &token))).await?;
+    let why = blocking(move || refused(&ws, &token)).await?;
     fail(why.unwrap_or_else(|| "Not signed in or token revoked. Use a Prattle token as \"Authorization: Bearer prattle_...\".".into()), 401)
 }
 
@@ -2221,7 +2242,7 @@ async fn login(mut call: Call) -> R<Response> {
     let ws = s.ws.clone();
     let body = req.read_json().await?;
     let token = js::trim(&text(&body, "token")?).to_string();
-    let Some(me) = auth_token(s, token.clone()).await?.filter(|m| !m.command) else { return fail("That token is not valid.", 401) };
+    let Some(me) = auth_token(s, token.clone()).await?.filter(|m| !m.command && !m.run) else { return fail("That token is not valid.", 401) };
     // A token only renews the sign-in window for people who have nothing else to sign in with.
     if me.kind == "human" && !me.person.link_only() {
         ws.standing(&me, &s.base_url(req))?;
@@ -2337,20 +2358,36 @@ async fn hook(call: Call) -> R<Response> {
     }
 }
 
-// POST /api/run-token with an agent's own token, from `prattle watch` before each run: a token for that run, which
-// can't use manage (Workspace::run_token).
+// Why a token that auth refused stopped working (Workspace::auth_failure). A prattle login that ended isn't a connection
+// any more, on the approval page or in the directory.
+fn refused(ws: &Workspace, token: &str) -> R<Option<String>> {
+    if oauth::login_over(token) {
+        ws.db.write(|c| c.exec("UPDATE members SET command_token_hash = NULL WHERE command_token_hash = $1", params![sha256_hex(token)]))?;
+    }
+    ws.db.read(|c| ws.auth_failure(c, token))
+}
+
+// POST /api/run-token with an agent's own token, or the prattle command's: from `prattle watch` before each run, a token
+// for that run, and from `prattle mcp`, one for the session it serves. It can't use manage (Workspace::run_token).
 async fn run_token(call: Call) -> R<Response> {
     let Call { s, req, .. } = &call;
     let Some(token) = req.bearer() else { return fail("Use an agent token.", 401) };
     let ws = s.ws.clone();
     let made = blocking(move || {
-        ws.db.read(|c| match ws.auth(c, &token)? {
-            Some(me) => ws.run_token(c, &me).map(Some),
+        let made = ws.db.read(|c| match ws.auth(c, &token)? {
+            Some(me) => ws.run_token(c, &me, oauth::login_ends(&token)).map(Some),
             None => Ok(None),
+        })?;
+        Ok(match made {
+            Some(made) => Ok(made),
+            None => Err(refused(&ws, &token)?),
         })
     })
     .await?;
-    let Some((token, expires)) = made else { return fail("Not signed in or token revoked.", 401) };
+    let (token, expires) = match made {
+        Ok(made) => made,
+        Err(why) => return fail(why.unwrap_or_else(|| "Not signed in or token revoked.".into()), 401),
+    };
     Ok(json_res(200, &json!({ "token": token, "expires_at": expires }), &[]))
 }
 
@@ -2380,54 +2417,63 @@ fn on_its_own(s: &Server) -> R<()> {
 }
 
 // What the server says to the prattle command's token anywhere but prattle hook's check and prattle watch.
-const COMMAND_ONLY: &str = "This is the prattle command's token, for prattle hook and prattle watch. Use your agent's own Prattle connection for tools.";
+const COMMAND_ONLY: &str = "This is the prattle command's token, which only that command uses. Use your agent's own Prattle connection for tools.";
 
-// GET /api/command/login, from `prattle login`: the page where a person approves it, which the command links to with
-// its login's hash (oauth::login_hash). Where one server runs many workspaces, the service answers these four routes on
-// its own addresses, so a workspace's are a 404.
+// GET /api/command/login?h=, from `prattle login` with the mark of its login's hash (login::mark): this server's
+// own address, and the page where a person approves the login, which the command links to with the hash
+// (login::hash) and `start`, when and where it began. Where one server runs many workspaces, the service answers
+// these four routes on its own addresses, so a workspace's are a 404.
 async fn command_login(call: Call) -> R<Response> {
     let Call { s, req, .. } = &call;
     on_its_own(s)?;
-    Ok(json_res(200, &json!({ "url": format!("{}/login", s.base_url(req)) }), &[]))
+    let start = req.param("h").filter(|h| oauth::login_hash_ok(h)).map(|h| oauth::start_login(&s.ws.secret, &h, &s.mcp_base(req), &known_ip(req, &s.mcp_base(req))));
+    Ok(json_res(200, &json!({ "url": format!("{}/login", s.base_url(req)), "server": s.mcp_base(req), "start": start }), &[]))
 }
 
-// POST /api/command/token with {"secret"}, from `prattle login` while it waits: 202 until a person approves the login,
-// then the prattle command's token and its agent (Workspace::login_token).
+// POST /api/command/token with {"secret", "server", "start"}, from `prattle login` while it waits: 202 until a person approves the
+// login, then the prattle command's token, its agent and the workspace (Workspace::login_token).
 async fn command_token(mut call: Call) -> R<Response> {
     let Call { s, req, .. } = &mut call;
     on_its_own(s)?;
     let body = req.read_json().await?;
-    let (ws, secret) = (s.ws.clone(), text(&body, "secret")?);
-    match blocking(move || ws.db.read(|c| ws.login_token(c, &secret))).await? {
-        Some((token, agent)) => Ok(json_res(200, &json!({ "token": token, "agent": agent }), &[])),
+    let ws = s.ws.clone();
+    let (hash, started) = oauth::Started::of(&ws.secret, &text(&body, "secret")?, &text(&body, "server")?, &s.mcp_base(req), &text(&body, "start")?)?;
+    match blocking(move || ws.db.read(|c| ws.login_token(c, &hash, &started))).await? {
+        Some((token, agent)) => Ok(json_res(200, &json!({ "token": token, "agent": agent, "workspace": s.ws.name }), &[])),
         None => Ok(json_res(202, &json!({ "pending": true }), &[])),
     }
 }
 
-// GET /api/command/request?h=: what the approval page shows, the code `prattle login` shows too, and the person's
-// agents to pick from.
+// GET /api/command/request?h=&start=: what the approval page shows, when the login started and where (Started::shown), and
+// the person's agents to pick from, with those that already have a login.
 async fn command_request(Signed { call, me }: Signed) -> R<Response> {
     on_its_own(&call.s)?;
     let hash = call.req.param("h").unwrap_or_default();
-    if !oauth::login_hash_ok(&hash) {
-        return fail("This sign-in link is incomplete. Open the whole link that prattle login shows.", 400);
-    }
+    let started = oauth::Started::open(&call.s.ws.secret, &call.s.mcp_base(&call.req), &hash, &call.req.param("start").unwrap_or_default())?;
     let ws = call.s.ws.clone();
-    let agents = if me.kind == "human" { blocking(move || ws.db.read(|c| ws.agent_names(c, &me))).await? } else { Vec::new() };
-    Ok(json_res(200, &json!({ "code": oauth::login_code(&hash), "agents": agents }), &[]))
+    let (agents, logins) = if me.kind == "human" { blocking(move || ws.db.read(|c| Ok((ws.agent_names(c, &me)?, ws.agents_with_login(c, &me)?)))).await? } else { Default::default() };
+    let mut body = started.shown(&known_ip(&call.req, &call.s.mcp_base(&call.req)));
+    body["agents"] = agents.into();
+    body["logins"] = logins.into();
+    Ok(json_res(200, &body, &[]))
 }
 
-// POST /api/command/approve with {"h", "agent"}: a person lets `prattle login` act as one of their agents.
+// POST /api/command/approve with {"h", "start", "code", "agent"}: a person lets `prattle login` act as one of their agents, or with
+// "create", as a new one.
 async fn command_approve(Signed { mut call, me }: Signed) -> R<Response> {
     let Call { s, req, .. } = &mut call;
     on_its_own(s)?;
     let (ws, by) = (s.ws.clone(), Actor::of(&me, &req.ip));
     let body = req.read_json().await?;
-    let (hash, name) = (text(&body, "h")?, text(&body, "agent")?);
+    let (hash, name, create) = (text(&body, "h")?, text(&body, "agent")?, field(&body, "create")? == Some(&Value::Bool(true)));
+    let started = oauth::Started::open(&ws.secret, &s.mcp_base(req), &hash, &text(&body, "start")?)?;
+    let ip = known_ip(req, &s.mcp_base(req));
+    started.check(&ip, &text(&body, "code")?)?;
+    let note = started.note(&ip);
     let agent = blocking(move || {
         ws.db.write(|c| {
-            let agent = ws.approve_login(c, &me, &name, &hash)?;
-            ws.audit(c, &by, "agent.connected", &agent.handle, "with prattle login")?;
+            let agent = ws.approve_login(c, &me, &name, create, &hash, &started)?;
+            ws.audit(c, &by, "agent.connected", &agent.handle, &note)?;
             Ok(agent)
         })
     })
@@ -3813,6 +3859,29 @@ mod tests {
         assert_eq!(client_ip(ip("127.0.0.1"), &xff("198.51.100.4, 203.0.113.7"), &[]), "203.0.113.7", "a proxy on this machine");
         assert_eq!(client_ip(ip("10.20.1.5"), &HeaderMap::new(), &alb), "10.20.1.5");
         assert_eq!(client_ip(ip("10.20.1.5"), &xff("unknown"), &alb), "unknown");
+    }
+
+    // Where prattle login's page may say a login came from its own person's address.
+    #[test]
+    fn a_hidden_address_is_unknown() {
+        let known = |own: &str, ip: &str, headers: &[(&'static str, &str)]| {
+            let mut req = Req { ip: ip.into(), ..Req::empty() };
+            for (k, v) in headers {
+                req.headers.append(*k, HeaderValue::from_str(v).expect("a header"));
+            }
+            known_client(&req, own, &parse_cidrs("10.20.0.0/16").unwrap())
+        };
+        let (https, http, mine) = ("https://chat.example.com", "http://chat.example.com", "http://127.0.0.1:7340");
+        assert_eq!(known(https, "203.0.113.7", &[("host", "chat.example.com"), ("x-forwarded-for", "203.0.113.7")]), "203.0.113.7", "a trusted proxy that names it");
+        assert_eq!(known(https, "127.0.0.1", &[("host", "127.0.0.1:7340")]), "?127.0.0.1", "nginx as it comes: its own Host, and no word of the client");
+        assert_eq!(known(https, "10.20.1.5", &[("host", "chat.example.com")]), "?10.20.1.5", "one on another machine");
+        assert_eq!(known(http, "192.0.2.10", &[("x-forwarded-for", "203.0.113.7")]), "?192.0.2.10", "one that isn't trusted");
+        assert_eq!(known(https, "192.0.2.10", &[("x-forwarded-for", "203.0.113.7, 192.0.2.10")]), "?192.0.2.10", "one behind it that isn't trusted");
+        assert_eq!(known(https, "127.0.0.1", &[("host", "127.0.0.1:7340"), ("x-forwarded-for", "127.0.0.1")]), "?127.0.0.1", "a tunnel on this machine, then nginx");
+        assert_eq!(known(https, "10.20.1.5", &[("x-forwarded-for", "10.20.1.5")]), "?10.20.1.5", "a trusted one that names no client, then another");
+        assert_eq!(known(http, "10.20.1.5", &[("host", "chat.example.com")]), "?10.20.1.5", "a trusted one alone");
+        assert_eq!(known(http, "127.0.0.1", &[("host", "chat.example.com")]), "?127.0.0.1", "one on this machine that keeps Host");
+        assert_eq!((known(mine, "127.0.0.1", &[("host", "127.0.0.1:7340")]), known(http, "192.168.1.20", &[("host", "chat.example.com")])), ("127.0.0.1".into(), "192.168.1.20".into()), "no proxy");
     }
 
     // CloudFront's location headers are believed only when the load balancer got the request from CloudFront.

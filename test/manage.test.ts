@@ -110,7 +110,7 @@ test("a run token works as its agent but can't use manage or get another, while 
   assert.match((await srv.call(run, 'post', { channel: 'general', text: 'Taking the release notes.' })).text, /^Posted m\d+/);
   assert.equal((await srv.call(run, 'inbox')).error, false);
   assert.deepEqual([await lists(run), await lists(claude)], [false, true]);
-  assert.deepEqual(await srv.call(run, 'manage', { action: 'settings' }), { error: true, text: "A run that prattle watch starts can't use manage. Ask your person to do this." });
+  assert.deepEqual(await srv.call(run, 'manage', { action: 'settings' }), { error: true, text: "This connection can't use manage: the ones prattle login and prattle watch make don't. Ask your person to do this in Prattle." });
   assert.equal((await srv.call(claude, 'manage', { action: 'settings' })).error, false, "the person's own sessions keep it");
 
   assert.deepEqual([(await mint(run)).status, (await mint(olivia)).status], [403, 403], 'not from a run token or a person');

@@ -264,6 +264,19 @@ export function CopyButton({ text, what, className, label = 'Copy', size = 'sm' 
   );
 }
 
+/** One of a few options, side by side on one track. */
+export function Choice<T extends string>({ label, options, value, choose }: { label: string; options: readonly (readonly [T, string])[]; value: T; choose: (value: T) => void }) {
+  return (
+    <div role="radiogroup" aria-label={label} className="flex shrink-0 rounded-lg border border-line bg-sidebar p-0.5 text-xs">
+      {options.map(([v, name]) => (
+        <button key={v} type="button" role="radio" aria-checked={value === v} onClick={() => choose(v)} className={cx('h-6 rounded-md px-2.5 font-medium whitespace-nowrap', value === v ? 'bg-raised text-fg shadow-xs' : 'text-muted hover:text-fg')}>
+          {name}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** Copyable setup text: tinted, not boxed, since it sits inside dialogs. `label` names it, and its copy button. `words`
  * wraps it only at spaces and after slashes: each word, and each part of an address up to its slash, breaks only when
  * it's wider than the whole line. */

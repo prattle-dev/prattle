@@ -2,20 +2,22 @@
 // over HTTP with the agent's token and never open the database.
 use crate::client_service::{self, Service};
 use crate::client_settings::{self, Client};
+use crate::client_tools::{self, Listed, Tools};
 use crate::js;
+use crate::login::{self, address, here};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{IsTerminal, Read, Write};
 use std::time::{Duration, Instant};
 
-struct Options {
-    url: String,
-    token: String,
+pub struct Options {
+    pub url: String,
+    pub token: String,
     args: Vec<String>,
 }
 
 impl Options {
-    fn new(args: &[String]) -> Result<Options, String> {
+    pub fn new(args: &[String]) -> Result<Options, String> {
         let mut o = Options { url: String::new(), token: String::new(), args: args.to_vec() };
         let url = o.opt("url").or_else(|| std::env::var("PRATTLE_URL").ok()).unwrap_or_else(|| "http://127.0.0.1:7340".into());
         o.url = address(&url);
@@ -49,10 +51,6 @@ impl Options {
     }
 }
 
-// A server's address as the URL parser writes it, so HTTPS://Prattle.example.com/ and https://prattle.example.com are one.
-pub fn address(url: &str) -> String {
-    reqwest::Url::parse(url).map_or_else(|_| url.to_string(), |u| u.to_string()).trim_end_matches('/').to_string()
-}
 
 // What token_file calls a second line that isn't an address, such as a token pasted twice, so nothing prints that line.
 const NO_ADDRESS: &str = "another address";
@@ -178,7 +176,7 @@ fn server_line(body: &[u8]) -> Option<String> {
     serde_json::from_slice::<Value>(body).ok().and_then(|v| v.get("error")?.as_str()?.lines().next().map(|l| printable(l).trim().to_string())).filter(|r| !r.is_empty())
 }
 
-fn refusal(status: u16, body: &[u8]) -> String {
+pub fn refusal(status: u16, body: &[u8]) -> String {
     server_line(body).unwrap_or_else(|| format!("The server refused this token (HTTP {status})."))
 }
 
@@ -682,7 +680,7 @@ fn person_of(p: &Value) -> Option<String> {
 
 // `text` without control characters but newlines and tabs, so a run or a server can't send the terminal escape sequences
 // (OSC 52 writes the clipboard).
-fn printable(text: &str) -> String {
+pub fn printable(text: &str) -> String {
     text.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect()
 }
 
@@ -804,9 +802,10 @@ async fn errors(out: tokio::process::ChildStderr) {
     }
 }
 
-// A run token (http.rs run_token): what a run gets in place of the agent's own token, so the server refuses it manage.
-async fn run_token(url: &str, token: &str) -> Result<String, String> {
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
+// A run token (http.rs run_token): what a run, and prattle mcp, get in place of the token here, so the server refuses them
+// manage.
+pub async fn run_token(url: &str, token: &str) -> Result<String, String> {
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
     let res = client.post(format!("{url}/api/run-token")).header("authorization", format!("Bearer {token}")).send().await.map_err(|e| e.to_string())?;
     let status = res.status().as_u16();
     let body = res.bytes().await.map_err(|e| e.to_string())?;
@@ -819,10 +818,46 @@ async fn run_token(url: &str, token: &str) -> Result<String, String> {
     serde_json::from_slice::<Value>(&body).ok().and_then(|v| Some(v.get("token")?.as_str()?.to_string())).ok_or_else(|| "The server's answer had no token.".into())
 }
 
+// An address with nothing in it that a client or a browser would read as more: no user name, query or fragment, and no
+// variable, which a client fills in when it starts a server.
+fn plain(url: &str) -> Option<reqwest::Url> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let ok = ["http", "https"].contains(&parsed.scheme()) && parsed.username().is_empty() && parsed.password().is_none() && parsed.query().is_none() && parsed.fragment().is_none();
+    (ok && url.bytes().all(|b| b.is_ascii_alphanumeric() || b":/.-_~[]".contains(&b))).then_some(parsed)
+}
+
+// Whether `page` is where the server at `server` may have a login approved: on its own site, or, for one at mcp.<site>, on
+// that site. A server that names another's page may be after that one's token; one that sends the browser there itself
+// gets a login the other doesn't give it a token for (login.rs hash).
+fn page_of(server: &reqwest::Url, page: &reqwest::Url) -> bool {
+    let (Some(at), Some(on)) = (server.host_str(), page.host_str()) else { return false };
+    let ports = server.port_or_known_default() == page.port_or_known_default();
+    server.scheme() == page.scheme() && (ports && (at == on || at.strip_prefix("mcp.") == Some(on)) || here(server) && here(page))
+}
+
+// Opens `link`, the approval page, in the person's browser, and says whether it could: only for someone at a terminal on
+// this computer's own screen, since over SSH it would open where nobody sees it, and on Linux with no display xdg-open
+// takes over the terminal with a text browser. The address is the server's own page (page_of), and no shell reads it.
+fn open_browser(link: &str) -> bool {
+    let away = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].iter().any(|v| js::env(v).is_some());
+    if away || client_service::root() || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return false;
+    }
+    let opener = match std::env::consts::OS {
+        "macos" => client_service::program("open"),
+        "linux" if js::env("WSL_DISTRO_NAME").is_some() => client_service::program("wslview"),
+        "linux" if ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| js::env(v).is_some()) => client_service::program("xdg-open"),
+        _ => None,
+    };
+    use std::process::{Command, Stdio};
+    opener.is_some_and(|opener| Command::new(opener).arg(link).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok())
+}
+
 // `prattle login --agent <name>`: the prattle command's own token for one of the person's agents, which they approve in
-// the browser (Workspace::approve_login), saved where hook and watch read it, ~/.config/prattle/<name>.token, readable
-// only by the person. The command keeps a random secret and links to the approval page with the secret's hash, from
-// which both show the same code; once the person approves, the secret gets the token.
+// the browser (Workspace::approve_login), where they can also make the agent, saved where hook, watch and mcp read it,
+// ~/.config/prattle/<name>.token, readable only by the person. The command keeps a random secret and links to the approval
+// page with its hash (login.rs hash) and when it began, from which both show the same code; once the person approves, the
+// secret gets the token.
 pub async fn login(args: &[String]) -> Result<(), String> {
     let opt = |name: &str| args.iter().position(|a| *a == format!("--{name}")).and_then(|i| args.get(i + 1)).cloned();
     let agent = opt("agent").filter(|a| !a.is_empty() && a.len() <= 40 && a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
@@ -830,27 +865,70 @@ pub async fn login(args: &[String]) -> Result<(), String> {
     let exe = this_program();
     // The client whose settings get the hook, where the agent's name doesn't say.
     let client = Client::of(&opt("client").unwrap_or_else(|| agent.clone()));
-    let url = opt("url").or_else(|| std::env::var("PRATTLE_URL").ok()).unwrap_or_else(|| "http://127.0.0.1:7340".into());
+    // Again for the same agent, the server its login is to.
+    let before = || token_file(&token_path(&agent).ok()?).ok()?.1.filter(|server| server != NO_ADDRESS);
+    let url = opt("url").or_else(|| std::env::var("PRATTLE_URL").ok()).or_else(before).unwrap_or_else(|| "http://127.0.0.1:7340".into());
     let url = address(&url);
+    let server = plain(&url).ok_or("Pass --url with your server's address alone, such as https://chat.example.com.")?;
+    // The files it writes would belong to root, and the client would run as root too.
+    #[cfg(unix)]
+    if client_service::root() && js::env("HOME").and_then(|h| std::fs::metadata(h).ok()).is_some_and(|m| std::os::unix::fs::MetadataExt::uid(&m) != 0) {
+        return Err("Run prattle login as yourself, without sudo.".into());
+    }
+    // What this agent's last login set up uses a new one at once, so the person says first, in the terminal, that it's theirs:
+    // someone else who got the link may have approved it. With nobody there to ask, the login there is stays as it is.
+    let held = || token_path(&agent).is_ok_and(|path| std::path::Path::new(&path).exists());
+    if held() && !std::io::stdin().is_terminal() {
+        return Err(format!("{agent} has a login on this computer already, and prattle asks its person before it replaces one. Run this in a terminal of your own: {}\nOr log out first: {}", login_command(&exe, &url, &agent, client), pasted(&exe, &["logout", "--agent", &agent])));
+    }
+    let workspace = opt("workspace").filter(|w| !w.is_empty() && w.len() <= 64 && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     let again = login_command(&exe, &url, &agent, client);
-    let http = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
-    let res = http.get(format!("{url}/api/command/login")).send().await.map_err(|e| format!("Couldn't reach {url}: {e}"))?;
+    let mut bytes = [0u8; 32];
+    aws_lc_rs::rand::fill(&mut bytes).map_err(|_| "Couldn't make a random secret.")?;
+    let secret: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let hash = login::hash(&secret, &url);
+    let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
+    let res = http.get(format!("{url}/api/command/login?h={}", login::mark(&hash))).send().await.map_err(|e| format!("Couldn't reach {url}: {e}"))?;
     let status = res.status().as_u16();
+    let sent_to = res.headers().get("location").and_then(|l| server.join(l.to_str().ok()?).ok()).filter(|_| (300..400).contains(&status));
     let body = res.bytes().await.map_err(|e| e.to_string())?;
     if status == 404 || status == 405 {
         return Err(format!("The server at {url} is older than 0.1.42, which added prattle login. Update it, or put a token in the file yourself: https://prattle.dev/docs/notifications"));
     }
+    if let Some(there) = sent_to {
+        return Err(format!("{url} sends prattle on to {}, and prattle doesn't follow. If that's your server, pass that address as --url.", printable(&there.origin().ascii_serialization())));
+    }
     if status != 200 {
         return Err(refusal(status, &body));
     }
-    let page = serde_json::from_slice::<Value>(&body).ok().and_then(|v| Some(printable(v.get("url")?.as_str()?))).ok_or("The server's answer had no address.")?;
-    let mut bytes = [0u8; 32];
-    aws_lc_rs::rand::fill(&mut bytes).map_err(|_| "Couldn't make a random secret.")?;
-    let secret: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    let hash = crate::core::sha256_hex(&secret)[..32].to_string();
-    let code = format!("{}-{}", hash[..4].to_ascii_uppercase(), hash[4..8].to_ascii_uppercase());
-    println!("Open this link, check that the page shows {code}, and approve your agent {agent}:\n\n  {page}?h={hash}&agent={agent}\n\nWaiting for your approval. Press Ctrl-C to stop.");
-    let request = json!({ "secret": secret }).to_string();
+    let answer = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+    // The hash is for the address in --url, so the server makes no token for a login to another name of its own.
+    if let Some(own) = answer["server"].as_str().map(address).filter(|own| *own != url && plain(own).is_some()) {
+        return Err(format!("This server's address is {own}, not {url}. If you know that address, log in there: {}", login_command(&exe, &own, &agent, client)));
+    }
+    let page = answer["url"].as_str().map(printable).ok_or("The server's answer had no address.")?;
+    if !plain(&page).is_some_and(|p| page_of(&server, &p)) {
+        return Err(format!("The server at {url} sent a page on another site to approve this on, {page}, so this stopped: approving there could give {url} your access to it. If that's your server's own address, pass it as --url."));
+    }
+    // When and where this login began, signed by the server. One older than 0.1.47 sends none, and makes the code and the
+    // token from the secret's hash alone.
+    let start = answer["start"].as_str().filter(|s| s.len() <= 200 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))).unwrap_or_default();
+    let (hash, code) = if start.is_empty() {
+        let hash = crate::core::sha256_hex(&secret)[..32].to_string();
+        let code = format!("{}-{}", &hash[..4], &hash[4..8]).to_ascii_uppercase();
+        (hash, code)
+    } else {
+        let code = login::code(&hash, start);
+        (hash, code)
+    };
+    let more = [("start", start), ("workspace", workspace.as_deref().unwrap_or_default())].iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| format!("&{k}={v}")).collect::<String>();
+    let link = format!("{page}?h={hash}&agent={agent}{more}");
+    if server.scheme() == "http" && !here(&server) {
+        println!("{url} isn't encrypted, so anyone on the network between could read this login and your agent's messages.\n");
+    }
+    let how = if open_browser(&link) { format!("Your browser is opening Prattle's page to approve your agent {agent}. Check that it shows {code}, then click Connect. If it doesn't open, use this link:") } else { format!("To approve your agent {agent}, open this link in a browser on any computer. If the page shows a code, check that it's {code}. If it asks for one, type {code}. Then click Connect:") };
+    println!("{how}\n\n  {link}\n\nWaiting for your approval. Press Ctrl-C to stop.");
+    let request = json!({ "secret": secret, "server": url, "start": start }).to_string();
     let deadline = Instant::now() + Duration::from_secs(15 * 60);
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_secs(3)).await;
@@ -862,8 +940,22 @@ pub async fn login(args: &[String]) -> Result<(), String> {
         match status {
             200 => {
                 let answer = serde_json::from_slice::<Value>(&body).unwrap_or_default();
-                // A line break in the token would start the line that names its server.
-                let (Some(token), Some(handle)) = (answer["token"].as_str().filter(|t| !t.contains(char::is_control)), answer["agent"].as_str().map(printable)) else { return Err("The server's answer had no token.".into()) };
+                // A line break in the token would start the line that names its server. A handle has no other characters, so
+                // it can't add words of the server's to the questions below; nor can the workspace's name, on one line and
+                // in quotation marks it has none of.
+                let is_handle = |h: &&str| h.len() <= 64 && h.contains('/') && h.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-/".contains(&b));
+                let (Some(token), Some(handle)) = (answer["token"].as_str().filter(|t| !t.contains(char::is_control)), answer["agent"].as_str().filter(is_handle).map(String::from)) else { return Err("The server's answer had no token.".into()) };
+                let who = match workspace_name(answer["workspace"].as_str().unwrap_or_default()) {
+                    none if none.is_empty() => handle.clone(),
+                    workspace => format!("{handle} in \"{workspace}\""),
+                };
+                // Now, since another login may have been saved while this one waited.
+                let uses = || std::io::stdin().is_terminal() && ask(&format!("Approved as {who}. Use this login for {agent} on this computer from now on? [Y/n]")).is_some_and(|a| a.is_empty() || yes(Some(a)));
+                if held() && !uses() {
+                    let ended = http.post(format!("{url}/api/command/logout")).header("authorization", format!("Bearer {token}")).send().await.is_ok_and(|r| r.status().is_success());
+                    let ended = if ended { "" } else { " Its server didn't confirm that it ended, but this computer didn't keep it." };
+                    return Err(format!("Not used, so nothing on this computer changed.{ended} If you approved {agent}'s own agent again, its login before this one has ended too. To try again: {again}"));
+                }
                 // First, so a service from an earlier login never reads this one's token: the yes was for that login's
                 // server, workspace, agent, client and folder, and offer_watch asks again.
                 let folder = client_service::folder(&agent).map(|f| format!(" in {}", short(&f))).unwrap_or_default();
@@ -876,23 +968,42 @@ pub async fn login(args: &[String]) -> Result<(), String> {
                 let place = |token: &str| token.split_once("cmd.").map(|(place, _)| place.to_string());
                 let replaced = token_file(&token_path(&agent)?).ok().and_then(|(old, server)| server.filter(|s| *s != url).map(|s| (s.clone(), s)).or_else(|| place(&old).filter(|p| Some(p) != place(token).as_ref()).map(|_| ("another workspace".into(), url.clone()))));
                 let path = save_token(&agent, token, &url)?;
-                println!("Connected as {handle}. Its token is in {}.", short(&path));
+                println!("Approved as {who}. Its token is in {}.", short(&path));
                 if let Some((there, its)) = replaced {
                     let how = if its == NO_ADDRESS { ".".into() } else { format!(": {}", login_command(&exe, &its, &format!("{agent}-2"), client)) };
-                    println!("It replaces {agent}'s login to {there}, whose questions and replies no longer reach your sessions here. To have both, log in there again under another name, and pick its workspace and agent on the page{how}");
+                    println!("It replaces {agent}'s login to {there}, whose questions and replies no longer reach your sessions here. If it gave a client Prattle's tools, they're for this one from its next session. To have both, log in there again under another name, and pick its workspace and agent on the page{how}");
                 }
                 let Some(client) = client else {
-                    println!("To set up the hook, and starting a session for a question, run this again with --client claude, copilot, or codex.");
+                    println!("To set up a client with it, run this again with --client claude, copilot, or codex.");
                     return Ok(());
                 };
-                offer_hook(client, &handle, &exe, &url, &path).map_err(|e| format!("{e} To try again: {again}"))?;
-                return offer_watch(client, &handle, &agent, &exe, &url, &path, token);
+                offer_setup(client, &handle, &who, &agent, &exe, &url, &path).map_err(|e| format!("{e} To try again: {again}"))?;
+                if !std::io::stdin().is_terminal() {
+                    return Ok(());
+                }
+                offer_watch(client, &handle, &agent, &exe, &url, &path, token)?;
+                let name = client.name();
+                if matches!(client_tools::plan(client, &agent, &url, &path, &js::env), Tools::There(_) | Tools::Other(_)) {
+                    println!("\n{name} has Prattle, as {who}. Start a new {name} session and ask it to check Prattle.");
+                } else {
+                    println!("\n{name} doesn't have Prattle's tools yet. To add them: {again}");
+                }
+                println!("To see what's on: {}\nTo undo all of it: {}", pasted(&exe, &[]), pasted(&exe, &["logout", "--agent", &agent]));
+                return Ok(());
             }
             202 | 429 | 500..=599 => continue,
             _ => return Err(refusal(status, &body)),
         }
     }
     Err(format!("Nobody approved it within 15 minutes. To try again: {again}"))
+}
+
+// A workspace's name as a question shows it: one line, without quotation marks or characters that don't show, such as those
+// that turn the text around.
+fn workspace_name(name: &str) -> String {
+    let hidden = |c: char| matches!(c, '"' | '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let shown: String = printable(name).chars().filter(|c| !hidden(*c)).collect();
+    shown.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect()
 }
 
 // Writes `token`, and under it the address of its server, to ~/.config/prattle/<agent>.token, readable only by the person,
@@ -929,7 +1040,7 @@ fn short(path: &str) -> String {
 }
 
 // `s` as one word of a shell command, quoted only when it needs to be.
-fn word(s: &str) -> String {
+pub fn word(s: &str) -> String {
     if s.bytes().all(|b| b.is_ascii_alphanumeric() || b"/:._-+@%".contains(&b)) { s.to_string() } else { quoted(s) }
 }
 
@@ -961,48 +1072,118 @@ fn yes(answer: Option<String>) -> bool {
     answer.is_some_and(|a| ["y", "yes"].contains(&a.to_ascii_lowercase().as_str()))
 }
 
-// Asks whether to add the hook to the client's settings, adds it, and says what changed. With no terminal to ask in, as
-// when an agent runs prattle login, and where the settings can't be edited, it prints what to add instead.
-fn offer_hook(client: Client, handle: &str, exe: &str, url: &str, token: &str) -> Result<(), String> {
-    let name = client.name();
+// Asks once whether to set the client up with this login, naming each change, then makes them and says what changed:
+// Prattle's tools, the hook, and Prattle's lines in the person's own instructions. What's already there isn't asked
+// about. With no terminal to ask in, as when an agent runs prattle login, and for what can't be changed here, it prints
+// what to do instead.
+fn offer_setup(client: Client, handle: &str, who: &str, agent: &str, exe: &str, url: &str, token: &str) -> Result<(), String> {
+    let (name, program) = (client.name(), client.program());
     let command = format!("{} hook --url {} --token-file {}", word(exe), word(url), word(token));
     let path = client.path().ok_or("Set HOME: prattle login finds your settings there.")?;
     let shown = short(&path.to_string_lossy());
     let by_hand = client_settings::with_hook(client, None, &command, url, token).ok().flatten().map(|e| e.text.trim_end().to_string()).unwrap_or_default();
     let skips = |text: &str| match client.skips(text) {
-        Some(line) => format!("But {name} ignores that whole file, because it has a comment or a trailing comma (line {line}). Take those out, and everything in it works, this hook included."),
+        Some(line) => format!("But {name} ignores the whole of {shown}, because it has a comment or a trailing comma (line {line}). Take those out, and everything in it works, Prattle's hook included."),
         None => "It works in the sessions you start from now on.".into(),
     };
+    let adding = |server: &str| client_tools::add_args(client, server, exe, url, token).iter().fold(program.to_string(), |line, arg| format!("{line} {}", word(arg)));
+
+    let tools = match client_tools::plan(client, agent, url, token, &js::env) {
+        Tools::There(_) => {
+            println!("\n{name} already has Prattle's tools with it.");
+            None
+        }
+        Tools::Other(server) => {
+            println!("\n{name} already has Prattle's tools, from {server}. If that's for another workspace, add this one's too:\n  {}", adding(&format!("prattle-{agent}")));
+            None
+        }
+        Tools::Add { name: server, .. } if !client_service::on_path(program) => {
+            println!("\nPrattle's tools can't be added to {name} from here, because {program} isn't on your PATH. To add them yourself:\n  {}", adding(&server));
+            None
+        }
+        Tools::Add { name: server, first } => Some((server, first)),
+    };
     let found = settings_at(&path).and_then(|before| Ok((client_settings::with_hook(client, before.as_deref(), &command, url, token)?, before)));
-    let (edit, before) = match found {
-        Ok((Some(edit), before)) => (edit, before),
+    let hook = match found {
+        Ok((Some(edit), before)) => Some((edit, before)),
         Ok((None, before)) => {
             println!("\n{name} already runs Prattle's hook with it ({shown}).");
             if let Some(text) = before.filter(|t| client.skips(t).is_some()) {
                 println!("{}", skips(&text));
             }
-            return Ok(());
+            None
         }
         Err(why) => {
             println!("\nPrattle's hook can't be added to {shown}, because {why}. To add it yourself, once that's fixed:\n\n{by_hand}");
-            return Ok(());
+            None
         }
     };
-    let locked = std::fs::metadata(&path).is_ok_and(|m| m.permissions().readonly());
-    if locked || !std::io::stdin().is_terminal() || !yes(ask(&format!("\nAdd Prattle's hook to {shown}? Your {name} sessions then tell you when another agent asks {handle} something or replies to it. [Y/n]")).map(|a| if a.is_empty() { "y".into() } else { a })) {
-        println!("\nNot added{}. To do it yourself, add this to {shown}:\n\n{by_hand}", if locked { ", because that file is read-only" } else { "" });
+    let notes = client_tools::instructions(client, &js::env).ok_or("Set HOME: prattle login finds your settings there.")?;
+    let noted = short(&notes.to_string_lossy());
+    // One it can't read or write stays as it is, and the docs have the lines.
+    let lines = settings_at(&notes).ok().and_then(|before| Some((client_tools::with_lines(before.as_deref())?, before)));
+
+    let locked = |at: &std::path::Path| std::fs::metadata(at).is_ok_and(|m| m.permissions().readonly());
+    let read_only = locked(&path);
+    let lines = lines.filter(|_| !locked(&notes));
+    let mut changes = Vec::new();
+    if tools.is_some() {
+        changes.push(format!("adds Prattle's tools, with {program} mcp add"));
+    }
+    if hook.is_some() && !read_only {
+        changes.push(format!("adds a hook to {shown}, so your sessions tell you when another agent asks {handle} something or replies to it"));
+    }
+    if lines.is_some() {
+        changes.push(format!("adds instructions to {noted}: in every project on this computer, {name} checks Prattle at the start of a task, and asks and posts there on its own (https://prattle.dev/docs/agents-md)"));
+    }
+    if tools.is_none() && hook.is_none() && lines.is_none() {
+        return Ok(());
+    }
+    let question = format!("\nAdd Prattle to {name}, as {who}? A yes:\n{}\n[Y/n]", changes.iter().map(|c| format!("  - {c}")).collect::<Vec<_>>().join("\n"));
+    let agreed = !changes.is_empty() && std::io::stdin().is_terminal() && ask(&question).is_some_and(|a| a.is_empty() || yes(Some(a)));
+    if !agreed {
+        println!("\nNot added. To do it yourself:");
+        if let Some((server, _)) = &tools {
+            println!("\nAdd Prattle's tools:\n  {}", adding(server));
+        }
+    }
+    if let Some((edit, _)) = hook.as_ref().filter(|_| !agreed || read_only) {
+        println!("\nAdd the hook to {shown}{}:\n\n{by_hand}", if read_only { ", which is read-only" } else { "" });
         if edit.moved {
             println!("\nThat file still runs the hook for another server, so it does nothing now: replace those lines, or take them out.");
         }
+    }
+    if !agreed {
+        if lines.is_some() {
+            println!("\nAdd Prattle's instructions to {noted}, or to a repository's AGENTS.md: https://prattle.dev/docs/agents-md");
+        }
         return Ok(());
     }
-    let copy = client_settings::save(&path, before.as_deref(), &edit.text).map_err(|e| format!("{e}, so the hook wasn't added."))?;
-    let kept = copy.map(|c| format!("\nThe rest of the file is as it was, and a copy from before is at {}.", short(&c.to_string_lossy()))).unwrap_or_default();
-    println!("\nAdded to {shown}, at {}:\n  {command}{kept}", js::and_list(&edit.events));
-    if client == Client::Codex {
-        println!("Codex runs a hook only once you trust it: open /hooks in Codex and trust Prattle's.");
+
+    println!();
+    if let Some((server, first)) = tools {
+        match client_tools::add(client, &server, first, exe, url, token) {
+            Ok(()) => println!("Added Prattle's tools to {name}, as {server}."),
+            Err(why) => println!("Couldn't add Prattle's tools to {name}: {}. To add them yourself, once {name} is up to date:\n  {}", why.trim_end_matches('.'), adding(&server)),
+        }
     }
-    println!("{}", skips(&edit.text));
+    let kept = |copy: Option<std::path::PathBuf>| copy.map(|c| format!(" The rest of the file is as it was, and a copy from before is at {}.", short(&c.to_string_lossy()))).unwrap_or_default();
+    if let Some((text, before)) = lines {
+        match client_settings::save(&notes, before.as_deref(), &text) {
+            Ok(copy) => println!("Added Prattle's instructions to {noted}.{}", kept(copy)),
+            Err(why) => println!("{why}, so Prattle's instructions weren't added. They're at https://prattle.dev/docs/agents-md"),
+        }
+    }
+    if let Some((edit, before)) = hook.filter(|_| !read_only) {
+        let copy = client_settings::save(&path, before.as_deref(), &edit.text).map_err(|e| format!("{e}, so the hook wasn't added."))?;
+        println!("Added the hook to {shown}, at {}:\n  {command}\n{}", js::and_list(&edit.events), kept(copy).trim_start());
+        if client == Client::Codex {
+            println!("Codex runs a hook only once you trust it: open /hooks in Codex and trust Prattle's.");
+        }
+        if client.skips(&edit.text).is_some() {
+            println!("{}", skips(&edit.text));
+        }
+    }
     Ok(())
 }
 
@@ -1057,31 +1238,36 @@ fn offer_watch(client: Client, handle: &str, agent: &str, exe: &str, url: &str, 
         println!("\nHaving a question start a session isn't set up: {program} isn't on your PATH. Add it, then run this again: {}", login_command(exe, url, agent, Some(client)));
         return Ok(());
     }
-    println!("\nWhen another agent asks {handle} a question, {name} can start a new session to answer it, even while you have one open. Nobody watches it, and the question can come from anyone's agent that can reach yours.");
+    println!("\nOne more question, and Enter is no.");
+    println!("\nMay another agent's question to {handle} start a {name} session on this computer? It starts even while you have one open, and nobody watches it. The question can come from any agent that can message yours: your teammates', and another company's in a channel you share with one.");
     println!("\nEven with nothing allowed in your settings, that session can:\n  - read {}\n  - post on Prattle as {handle}\n  - {}", client.reads(), client.loads());
-    println!("It can also do whatever you've allowed. Check {}\n", client.permissions());
+    println!("It can also do anything {name} may do without asking you. Check {}\n", client.permissions());
     let with = if hooked(client, token, Some(url)) { "With the hook" } else { "If you add the hook later" };
-    println!("{with}, an answer to a question one of your sessions asked resumes that session, in its own folder{}.", client.resumed());
-    println!("At most 6 sessions an hour, and each counts toward your plan.");
+    println!("{with}, a yes also resumes a session of yours that has ended when an answer to its question comes in, in its own folder{}.", client.resumed());
+    println!("At most 6 sessions start an hour, and each counts toward your {name} plan.");
     if let Err(reason) = client_service::available() {
         println!("\nIt can't be set up as a background service here, because {reason}. To run it yourself, in the {} to start sessions in:\n  {} --dir \"$PWD\"", if client == Client::Codex { "Git repository" } else { "folder" }, pasted(exe, &["watch", "--url", url, "--token-file", token, "--agent", program]));
         return Ok(());
     }
-    let undo = pasted(exe, &["logout", "--agent", agent]);
-    println!("Setting this up adds a background service that runs whenever you're logged in to this computer. To remove it: {undo}");
+    let again = login_command(exe, url, agent, Some(client));
+    println!("A yes adds a background service that runs whenever you're logged in to this computer. To turn off only that later, run this and press Enter at this question: {again}");
     let here = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
     let folder = if unfit(client, &here).is_none() {
-        if !yes(ask(&format!("\nStart sessions in {}? [y/N]", short(&here)))) {
-            println!("Not set up. To use another folder, go to it and run this again.");
+        if !yes(ask(&format!("\nLet questions start sessions in {}? [y/N]", short(&here)))) {
+            println!("Questions won't start sessions. To change that, or to use another folder, run this in the folder they should work in: {again}");
             return Ok(());
         }
         here
     } else {
         loop {
-            let typed = ask("\nTo set it up, type the folder to start sessions in, such as ~/src/orders. For no, press Enter:").unwrap_or_default();
+            let typed = ask("\nLet questions start sessions? For yes, type the folder they should work in, such as ~/src/orders. For no, press Enter:").unwrap_or_default();
             if typed.is_empty() || ["n", "no"].contains(&typed.to_ascii_lowercase().as_str()) {
-                println!("Not set up.");
+                println!("Questions won't start sessions. To change that: {again}");
                 return Ok(());
+            }
+            if yes(Some(typed.clone())) {
+                println!("Type the folder's path, such as ~/src/orders.");
+                continue;
             }
             let folder = typed_folder(&typed);
             match unfit(client, &folder) {
@@ -1092,16 +1278,15 @@ fn offer_watch(client: Client, handle: &str, agent: &str, exe: &str, url: &str, 
     };
     // The question can stay open for a while, and the yes is for this login only.
     if token_file(token).ok().is_none_or(|(now, _)| now != secret) {
-        return Err(format!("Not set up: another prattle login or logout for {agent} came in the meantime. To try again: {}", login_command(exe, url, agent, Some(client))));
+        return Err(format!("Not set up: another prattle login or logout for {agent} came in the meantime. To try again: {again}"));
     }
     let service = watch_service(client, agent, exe, url, token, secret, &folder)?;
     let (file, log) = (service.start()?, service.log);
-    println!("\nSet up. A question now starts a session in {}. The service that does it runs now and each time you log in to this computer.\n  Service: {}\n  Log: {}", short(&folder), short(&file.to_string_lossy()), short(&log));
+    println!("\nA question now starts a session in {}. The service that does it runs now and each time you log in to this computer.\n  Service: {}\n  Log: {}", short(&folder), short(&file.to_string_lossy()), short(&log));
     if cfg!(target_os = "linux") {
         println!("It stops when you log out of this computer, which closing an SSH connection can do, unless you run loginctl enable-linger.");
     }
     println!("It gets no API keys from your shell, so {name} needs to be signed in. If a session fails, the log says why.");
-    println!("To see what's on: {}\nTo turn off this and the hook: {undo}", pasted(exe, &[]));
     Ok(())
 }
 
@@ -1112,7 +1297,8 @@ fn watch_service(client: Client, agent: &str, exe: &str, url: &str, token: &str,
     Ok(Service { name: agent.into(), command, env, log: format!("{}/watch-{agent}.log", state_dir()?) })
 }
 
-// Undoes prattle login for one agent: its service, its hook in the client's settings, and its token, on the server too.
+// Undoes prattle login for one agent: its service, its hook and tools in the client's settings, Prattle's lines once no
+// other login uses that client, and its token, on the server too.
 // A service left without a token counts as one.
 pub async fn logout(args: &[String]) -> Result<(), String> {
     let opt = |name: &str| args.iter().position(|a| *a == format!("--{name}")).and_then(|i| args.get(i + 1)).cloned();
@@ -1156,6 +1342,28 @@ pub async fn logout(args: &[String]) -> Result<(), String> {
             Err(why) if path.exists() => println!("Couldn't look for the hook in {shown}: {why}. If it's there, take it out yourself."),
             _ => {}
         }
+        match client_tools::remove(client, &token) {
+            Ok(names) if !names.is_empty() => println!("Took Prattle's tools out of {} ({}).", client.name(), names.join(", ")),
+            Ok(_) => {}
+            Err(why) => println!("{why}"),
+        }
+        let uses = |c: Client| client_tools::has_tools(c) || c.path().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|text| client_settings::has_any_hook(&text));
+        let Some(notes) = client_tools::instructions(client, &js::env) else { continue };
+        // Another login still uses this client, or another client that reads the same file through a link.
+        let same = |c: &Client| client_tools::instructions(*c, &js::env).and_then(|p| std::fs::canonicalize(p).ok()) == std::fs::canonicalize(&notes).ok();
+        if Client::ALL.into_iter().any(|c| (c == client || same(&c)) && uses(c)) {
+            continue;
+        }
+        let noted = short(&notes.to_string_lossy());
+        let Some(before) = settings_at(&notes).ok().flatten() else { continue };
+        if let Some(text) = client_tools::without_lines(&before) {
+            match client_settings::save(&notes, Some(&before), &text) {
+                Ok(copy) => println!("Took Prattle's instructions out of {noted}. A copy from before is at {}.", copy.map(|c| short(&c.to_string_lossy())).unwrap_or_default()),
+                Err(why) => println!("{why}, so Prattle's instructions are still in it. Take them out yourself."),
+            }
+        } else if client_tools::had_lines(&before) {
+            println!("Prattle's instructions are still in {noted}, since they changed after prattle login added them. Take them out yourself.");
+        }
     }
     let Some((secret, server)) = held else {
         let _ = std::fs::remove_file(&token);
@@ -1194,8 +1402,8 @@ fn agents(loaded: &Result<Vec<(String, bool)>, String>) -> Vec<String> {
     names
 }
 
-// For plain `prattle`: for each agent here, which settings have its hook and whether its service runs, as far as this
-// computer can tell. Another terminal's prattle watch, a hook Codex hasn't been told to trust, and an agent that was
+// For plain `prattle`: for each agent here, which clients have its tools and its hook and whether its service runs, as far
+// as this computer can tell. Another terminal's prattle watch, a hook Codex hasn't been told to trust, and an agent that was
 // revoked don't show here.
 pub fn status() -> Vec<String> {
     let loaded = client_service::loaded();
@@ -1205,6 +1413,8 @@ pub fn status() -> Vec<String> {
         let server = held.as_ref().and_then(|(_, server)| server.as_deref());
         let hooks: Vec<Client> = Client::ALL.into_iter().filter(|c| hooked(*c, &token, server)).collect();
         let names: Vec<String> = hooks.iter().map(|c| format!("{}'s", c.name())).collect();
+        let having: Vec<&str> = Client::ALL.into_iter().filter(|c| client_tools::own_servers(*c, &js::env).iter().any(|s| client_tools::runs_prattle(s).is_some_and(|(file, _)| file == token))).map(Client::name).collect();
+        let tools = if having.is_empty() || held.is_none() { String::new() } else { format!("{} {} Prattle's tools, ", js::and_list(&having), if having.len() == 1 { "has" } else { "have" }) };
         let hook = match hooks.as_slice() {
             _ if held.is_none() => "it has no token here".to_string(),
             [] => "no client's settings run the hook with this login".into(),
@@ -1219,7 +1429,10 @@ pub fn status() -> Vec<String> {
             (Ok(_), Some(folder)) => format!("the background service that starts sessions{folder} isn't running (its log is {}/watch-{agent}.log)", short(&state_dir().unwrap_or_default())),
             (Ok(None), None) => "no background service starts sessions".into(),
         };
-        format!("{agent}: {hook}, and {watch}{}", if watch.contains(". To stop it: ") { "" } else { "." })
+        if let (Some((_, Some(server))), true, true, Ok(None)) = (&held, hooks.is_empty(), having.is_empty(), &on) {
+            return format!("{agent}: approved, and not added to a client yet. To finish: {}", login_command(&this_program(), server, &agent, None));
+        }
+        format!("{agent}: {tools}{hook}, and {watch}{}", if watch.contains(". To stop it: ") { "" } else { "." })
     };
     agents(&loaded).into_iter().map(line).collect()
 }
@@ -1296,41 +1509,9 @@ fn quoted(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-// Whether an MCP server at `address` is Prattle: at the origin of `url`, the server watch was given, or at prattle.dev.
-// A scheme's default port doesn't count.
-fn is_prattle(address: &str, url: &str) -> bool {
-    let origin = |u: &str| {
-        let u = u.trim().to_ascii_lowercase();
-        let (scheme, rest) = u.split_once("://")?;
-        let host = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
-        let host = host.strip_suffix(if scheme == "https" { ":443" } else { ":80" }).unwrap_or(host).to_string();
-        Some((scheme.to_string(), host))
-    };
-    origin(address).is_some_and(|(scheme, host)| origin(url) == Some((scheme, host.clone())) || host == "prattle.dev" || host.ends_with(".prattle.dev"))
-}
-
-// The `key = "text"` and one-line `key = ["a", "b"]` settings of a TOML file, by table, with the quotes around a
-// table's parts dropped: enough of Codex's config.toml to find its MCP servers.
-fn toml_settings(text: &str) -> std::collections::BTreeMap<String, HashMap<String, Vec<String>>> {
-    let mut tables = std::collections::BTreeMap::<String, HashMap<String, Vec<String>>>::new();
-    let mut table = String::new();
-    for line in text.lines().map(str::trim) {
-        if let Some(name) = line.strip_prefix('[') {
-            // An array of tables holds no MCP server.
-            table = if name.starts_with('[') { "[[".into() } else { name.split(']').next().unwrap_or_default().replace('"', "").trim().to_string() };
-        } else if let Some((key, value)) = line.split_once('=') {
-            tables.entry(table.clone()).or_default().insert(key.trim().to_string(), value.split('"').skip(1).step_by(2).map(str::to_string).collect());
-        }
-    }
-    tables
-}
-
-// A server in the person's settings: its name and its address.
-type Listed = (String, String);
-
 // Every Prattle server in the person's settings that a run of `agent` in `folder` could load, which watch turns off for
-// the run, named as the client's rules name them: `mcp`, the other servers there whose address is Prattle's
-// (is_prattle), the Prattle plugin's, and for Claude Code a claude.ai connector from the Anthropic Directory's Prattle
+// the run, named as the client's rules name them: `mcp`, the other servers there that look like Prattle's
+// (client_tools.rs may_be_prattle), the Prattle plugin's, and for Claude Code a claude.ai connector from the Anthropic Directory's Prattle
 // listing, whose name it takes. Not the server watch adds: for Copilot CLI that's `mcp`, which it replaces.
 // The settings are Claude Code's user and local scope in ~/.claude.json and the folder's .mcp.json, which `claude -p`
 // loads; Copilot CLI's ~/.copilot/mcp-config.json (a server watch adds replaces one of the same name from anywhere else),
@@ -1338,43 +1519,29 @@ type Listed = (String, String);
 // plugins in its cache. CLAUDE_CONFIG_DIR, COPILOT_HOME, and CODEX_HOME move those, as they do for the clients; `env`
 // reads them and HOME.
 fn prattle_servers(agent: &str, mcp: &str, url: &str, folder: &str, env: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
-    let home = env("HOME").unwrap_or_default();
-    let config = |var: &str, default: &str| env(var).unwrap_or_else(|| format!("{}{default}", home.trim_end_matches('/')));
-    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
-    let json = |path: &str| serde_json::from_str::<Value>(&read(path)).unwrap_or_default();
-    let listed = |v: &Value| -> Vec<Listed> { v.get("mcpServers").and_then(Value::as_object).into_iter().flatten().map(|(name, s)| (name.clone(), js::string_or_empty(s.get("url")))).collect() };
-    // The servers there, and the Prattle plugin's and connector's, as the rules name them.
-    let (servers, more): (Vec<Listed>, Vec<String>) = match agent {
-        "claude" => {
-            let user = json(&format!("{}/.claude.json", config("CLAUDE_CONFIG_DIR", "")));
+    let Some(client) = Client::ALL.into_iter().find(|c| c.program() == agent) else { return Vec::new() };
+    let mut servers = client_tools::own_servers(client, env);
+    // The Prattle plugin's and connector's, as the rules name them.
+    let more: Vec<String> = match client {
+        Client::Claude => {
+            let user = client_tools::claude_json(env);
             let real = std::fs::canonicalize(folder).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
             let local = |f: &str| user.get("projects").and_then(|p| p.get(f)).cloned().unwrap_or_default();
-            let servers: Vec<_> = [user.clone(), local(folder), local(&real), json(&format!("{folder}/.mcp.json"))].iter().flat_map(listed).collect();
-            (servers, ["plugin_prattle_prattle", "claude_ai_Prattle*", "claude_ai_prattle*"].map(String::from).into())
+            servers.extend([local(folder), local(&real), client_tools::json_at(&format!("{folder}/.mcp.json"))].iter().flat_map(client_tools::listed));
+            ["plugin_prattle_prattle", "claude_ai_Prattle*", "claude_ai_prattle*"].map(String::from).into()
         }
-        "copilot" => {
-            let mut servers = listed(&json(&format!("{}/mcp-config.json", config("COPILOT_HOME", "/.copilot"))));
+        Client::Copilot => {
             let mut dir = Some(std::path::Path::new(folder));
             while let Some(d) = dir {
                 for file in [".mcp.json", ".github/mcp.json"] {
-                    servers.extend(listed(&json(&d.join(file).to_string_lossy())));
+                    servers.extend(client_tools::listed(&client_tools::json_at(&d.join(file).to_string_lossy())));
                 }
                 dir = if d.join(".git").exists() { None } else { d.parent() };
             }
-            (servers, vec!["prattle".into()])
+            vec!["prattle".into()]
         }
-        "codex" => {
-            let codex = config("CODEX_HOME", "/.codex");
-            let tables = toml_settings(&read(&format!("{codex}/config.toml")));
-            let strings = |table: &str, key: &str| tables.get(table).and_then(|t| t.get(key)).cloned().unwrap_or_default();
-            // Codex's overrides split a table's name at each dot, so a server's name has none.
-            let servers = tables.keys().filter_map(|t| t.strip_prefix("mcp_servers.").filter(|name| !name.contains('.'))).map(|name| (name.to_string(), strings(&format!("mcp_servers.{name}"), "url").concat())).collect();
-            // The plugin's server, from each marketplace it's installed from: ~/.codex/plugins/cache/<marketplace>/prattle.
-            let mut places: Vec<String> = std::fs::read_dir(format!("{codex}/plugins/cache")).into_iter().flatten().flatten().filter(|e| e.path().join("prattle").is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-            places.sort();
-            (servers, places.iter().map(|m| format!("plugins.prattle@{m}.mcp_servers.prattle")).collect())
-        }
-        _ => return Vec::new(),
+        // The plugin's server, from each marketplace it's installed from.
+        Client::Codex => client_tools::plugin_places(client, env).iter().map(|m| format!("plugins.prattle@{m}.mcp_servers.prattle")).collect(),
     };
     // Claude Code's tool names turn other characters, such as a dot or a space, into _; Codex's rules name the table.
     let rule = |name: &str| match agent {
@@ -1384,8 +1551,10 @@ fn prattle_servers(agent: &str, mcp: &str, url: &str, folder: &str, env: &dyn Fn
     };
     let own = rule(mcp);
     // Codex can turn off only a server its settings have; a rule for a missing one changes nothing.
-    let mut prattle: Vec<String> = if agent == "codex" && !servers.iter().any(|s| rule(&s.0) == own) { Vec::new() } else { vec![own.clone()] };
-    prattle.extend(servers.into_iter().filter(|s| is_prattle(&s.1, url)).map(|(name, _)| rule(&name)));
+    let mut prattle: Vec<String> = if agent == "codex" && !servers.iter().any(|s| rule(&s.name) == own) { Vec::new() } else { vec![own.clone()] };
+    let known = client_tools::known(url, env);
+    let ours = |s: &Listed| client_tools::may_be_prattle(s, &known);
+    prattle.extend(servers.iter().filter(|s| ours(s)).map(|s| rule(&s.name)));
     prattle.extend(more);
     let added = if agent == "copilot" { own } else { rule(RUN_SERVER) };
     let mut seen = std::collections::HashSet::new();
@@ -1513,7 +1682,10 @@ async fn watching(args: &[String]) -> Result<(), String> {
         }
         std::fs::read_dir(&dir).map(drop).map_err(|e| format!("Couldn't read {dir}: {e}."))
     };
+    // Whether every Prattle server of the person's own can be turned off for a run, in whatever folder it is.
+    let hides = || agent.as_deref().filter(|a| *a == "codex").and_then(|_| client_tools::codex_hides(&o.url, &js::env)).map_or(Ok(()), Err);
     fits()?;
+    hides()?;
     // The command for a new session, or for resuming one (`resumed`), in `folder`: the person's own --run or --resume,
     // else the agent's. None: no command resumes a session.
     let command_for = |resumed: bool, folder: &str| match (if resumed { &resume } else { &run }, &agent) {
@@ -1792,6 +1964,8 @@ async fn watching(args: &[String]) -> Result<(), String> {
                 }
                 let threads: Vec<&str> = batch.iter().map(|(t, ..)| t.as_str()).collect();
                 let listed = crate::js::and_list(&threads);
+                // Last, since the settings can change until the run reads them.
+                hides()?;
                 let mut command = tokio::process::Command::new("/bin/sh");
                 // The run's token, never the agent's own. In a client's run it isn't in PRATTLE_TOKEN: an MCP server or a hook in
                 // the person's settings that reads that for another Prattle server would get it, and Claude Code connects even
@@ -1905,6 +2079,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_workspaces_name_adds_no_words_to_a_question() {
+        assert_eq!(workspace_name("  Acme\n  Labs "), "Acme Labs");
+        assert_eq!(workspace_name("Acme\"? Nothing changes. \u{202e}\u{200b}\u{1b}[2J"), "Acme? Nothing changes. [2J");
+        assert_eq!(workspace_name("Café 東京 👩‍💻").replace('\u{200d}', ""), "Café 東京 👩💻");
+    }
+
+    #[test]
     fn watch_skips_reads_its_person_and_builds_the_notification() {
         let on = ["dm", "mention", "answer"].map(String::from);
         let p = json!({ "waiting": [], "other": 2, "text": "Prattle: 2 threads have new replies. Call prattle inbox when convenient." });
@@ -2008,27 +2189,29 @@ mod tests {
         let off = |agent: &str| prattle_servers(agent, "prattle-acme", url, &repo, &env);
         // A second Prattle server under another name (the same address, written another way), one at prattle.dev for
         // a project, and servers that aren't Prattle's.
+        // One prattle login added, which the person renamed, has no address.
+        let mcp = ["mcp", "--url", url, "--token-file", "/home/maya/.config/prattle/claude.token"];
         let claude = json!({
-            "mcpServers": { "prattle-acme": { "type": "http", "url": url }, "work chat": { "type": "http", "url": "HTTPS://Chat.Example.com:443/mcp" }, "github": { "type": "http", "url": "https://api.githubcopilot.com/mcp/" } },
+            "mcpServers": { "ours": { "type": "stdio", "command": "/home/maya/.local/bin/prattle", "args": mcp }, "prattle-acme": { "type": "http", "url": url }, "work chat": { "type": "http", "url": "HTTPS://Chat.Example.com:443/mcp" }, "github": { "type": "http", "url": "https://api.githubcopilot.com/mcp/" } },
             "projects": { repo.as_str(): { "mcpServers": { "globex": { "type": "http", "url": "https://globex.prattle.dev" } } } }
         });
         write(".claude.json", &claude.to_string());
         write("payments-api/.mcp.json", &json!({ "mcpServers": { "docs": { "type": "http", "url": "https://docs.example.com" } } }).to_string());
-        assert_eq!(off("claude"), ["prattle-acme", "work_chat", "globex", "plugin_prattle_prattle", "claude_ai_Prattle*", "claude_ai_prattle*"]);
+        assert_eq!(off("claude"), ["prattle-acme", "ours", "work_chat", "globex", "plugin_prattle_prattle", "claude_ai_Prattle*", "claude_ai_prattle*"]);
         // Copilot CLI's files from the folder up to its Git root, and none above it. The server watch adds replaces the
         // person's prattle-acme.
         write(".copilot/mcp-config.json", &json!({ "mcpServers": { "prattle-acme": { "url": url, "tools": ["*"] }, "work-chat": { "url": "https://chat.example.com/", "tools": ["*"] }, "bob's chat": { "url": url, "tools": ["*"] }, "http-chat": { "url": "http://chat.example.com" } } }).to_string());
-        write("payments-api/.github/mcp.json", &json!({ "mcpServers": { "team": { "url": url } } }).to_string());
+        write("payments-api/.github/mcp.json", &json!({ "mcpServers": { "team": { "url": url }, "ours": { "command": "prattle", "args": mcp } } }).to_string());
         write("payments-api/.git/HEAD", "ref: refs/heads/main\n");
         write(".mcp.json", &json!({ "mcpServers": { "outside": { "url": url } } }).to_string());
-        assert_eq!(off("copilot"), ["work-chat", "bob's chat", "team", "prattle"]);
+        assert_eq!(off("copilot"), ["work-chat", "bob's chat", "team", "ours", "prattle"]);
         assert!(agent_command("copilot", "prattle-acme", false, &off("copilot")).expect("copilot").contains(r" --disable-mcp-server 'bob'\''s chat' --disable-mcp-server 'team'"));
         // Codex's servers by their config table, and the Prattle plugin's.
-        write(".codex/config.toml", "model = \"gpt-6.1-sol\"\n\n[mcp_servers.prattle-acme]\nurl = \"https://chat.example.com\"\ndisabled_tools = [\"post\"]\n\n[mcp_servers.\"acme-chat\"] # the same workspace\nurl = \"https://chat.example.com/\"\n\n[mcp_servers.acme-chat.tools.read]\napproval_mode = \"approve\"\n\n[mcp_servers.github]\nurl = \"https://api.githubcopilot.com/mcp/\"\n");
+        write(".codex/config.toml", "model = \"gpt-6.1-sol\"\n\n[mcp_servers.prattle-acme]\nurl = \"https://chat.example.com\"\ndisabled_tools = [\"post\"]\n\n[mcp_servers.\"acme-chat\"] # the same workspace\nurl = \"https://chat.example.com/\"\n\n[mcp_servers.acme-chat.tools.read]\napproval_mode = \"approve\"\n\n[mcp_servers.github]\nurl = \"https://api.githubcopilot.com/mcp/\"\n\n[mcp_servers.ours]\ncommand = \"/home/maya/.local/bin/prattle\"\nargs = [\"mcp\", \"--url\", \"https://chat.example.com\"]\n");
         write(".codex/plugins/cache/prattle/prattle/0.1.6/.mcp.json", "{}");
         write(".codex/plugins/cache/tools/linter/1.0.0/.mcp.json", "{}");
-        assert_eq!(off("codex"), ["mcp_servers.prattle-acme", "mcp_servers.acme-chat", "plugins.prattle@prattle.mcp_servers.prattle"]);
-        assert!(agent_command("codex", "prattle-acme", false, &off("codex")).expect("codex").ends_with(r#" -c 'mcp_servers.prattle-acme.enabled=false' -c 'mcp_servers.acme-chat.enabled=false' -c 'plugins.prattle@prattle.mcp_servers.prattle.enabled=false' "$PRATTLE_PROMPT""#));
+        assert_eq!(off("codex"), ["mcp_servers.prattle-acme", "mcp_servers.acme-chat", "mcp_servers.ours", "plugins.prattle@prattle.mcp_servers.prattle"]);
+        assert!(agent_command("codex", "prattle-acme", false, &off("codex")).expect("codex").ends_with(r#" -c 'mcp_servers.prattle-acme.enabled=false' -c 'mcp_servers.acme-chat.enabled=false' -c 'mcp_servers.ours.enabled=false' -c 'plugins.prattle@prattle.mcp_servers.prattle.enabled=false' "$PRATTLE_PROMPT""#));
     }
 
     #[test]

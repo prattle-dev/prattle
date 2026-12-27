@@ -3,6 +3,7 @@
 // spaces); the harness appends `serve` or a command such as `add-human alice`. The default is this
 // repo's Rust server. CLIENT_CMD runs `hook` and `watch`; the default is the client binary.
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -41,6 +42,14 @@ export function tokens(text: string): number {
   const bytes = Buffer.byteLength(text);
   const ascii = text.replace(/[^\x00-\x7f]/g, '').length;
   return Math.ceil(0.75 * ascii + (bytes - ascii));
+}
+
+/** A login as `prattle login` makes it for the server at `server` (login.rs): the secret, the hash its link carries, what it sends to have its start signed, and the code it shows for a start. */
+export function newLogin(server: string, secret = randomBytes(32).toString('hex')) {
+  const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 32);
+  const h = hash(`${secret} ${server}`);
+  const code = (start: string) => hash(`${h} ${start}`).toUpperCase().replace(/^(.{4})(.{4}).*/, '$1-$2');
+  return { secret, server, h, mark: hash(`login ${h}`), code };
 }
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));

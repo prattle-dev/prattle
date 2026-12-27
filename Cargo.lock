@@ -1314,7 +1314,7 @@ dependencies = [
 
 [[package]]
 name = "prattle"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "aws-lc-rs",
  "jsonc-parser",
@@ -1322,11 +1322,12 @@ dependencies = [
  "reqwest",
  "serde_json",
  "tokio",
+ "toml",
 ]
 
 [[package]]
 name = "prattle-core"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "aho-corasick",
  "aws-lc-rs",
@@ -1363,7 +1364,7 @@ dependencies = [
 
 [[package]]
 name = "prattle-server"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "prattle-core",
 ]

@@ -9,12 +9,16 @@ import { installLinks } from '../lib/install.ts';
 import { useSession } from '../lib/session.ts';
 import { toast } from '../lib/toast.ts';
 import type { DialogProps } from './confirms.tsx';
-import { Button, CopyButton, CopyField, ErrorText, Menu, MenuChoices, PrefixInput, Skeleton, Snippet, Switch, fieldOf, inputClass } from './ui.tsx';
+import { Button, Choice, CopyButton, CopyField, ErrorText, Menu, MenuChoices, PrefixInput, Skeleton, Snippet, Switch, fieldOf, inputClass } from './ui.tsx';
 import { Confirm, Dialog, DialogFooter } from './modal.tsx';
-import { NotifyLine, heardTitle, heardWhy, notifyWhy, unheardTitle } from './Notify.tsx';
+import { APPROVED_WHY, CONNECT_WHY, ConnectLine, NotifyLine, approvedTitle, atTerminal, heardTitle, heardWhy, mineOf, notifyWhy, unheardTitle } from './Notify.tsx';
 
 // Copilot CLI shows its model a server's instructions only with --allow-all-mcp-server-instructions, so without these lines its agents aren't told when to use Prattle.
 const COPILOT_LINES = `Then add the lines from the AGENTS.md tab to ~/.copilot/copilot-instructions.md, so Copilot uses ${BRAND} in every repo.`;
+
+const AGENT_LINE_WHY = 'Paste this to an agent that can run commands on your computer, such as Claude Code. It sets itself up and opens your browser to sign in.';
+
+const AGENTS_MD = `Add near the top of the repo’s AGENTS.md, and of its CLAUDE.md if it has one that doesn’t import AGENTS.md, so the agent uses ${BRAND} without being asked:`;
 
 // The commands read the token at a hidden prompt, so it stays out of the shell's history.
 const PASTE = 'Run in a terminal, then paste the token and press Enter:';
@@ -30,7 +34,7 @@ const SETUP: Tab<Exclude<keyof AgentSetup, 'named' | 'powershell'>>[] = [
   { key: 'codex', tab: 'Codex', how: 'Add to ~/.codex/config.toml:' },
   { key: 'cursor', tab: 'Grok Build', how: 'Add to ~/.cursor/mcp.json:' },
   { key: 'vscode', tab: 'VS Code', how: 'Add to ~/.copilot/mcp-config.json, VS Code’s Copilot Global settings:' },
-  { key: 'agentsMd', tab: 'AGENTS.md', how: `Add near the top of the repo’s AGENTS.md or CLAUDE.md, so the agent uses ${BRAND} without being asked:` },
+  { key: 'agentsMd', tab: 'AGENTS.md', how: AGENTS_MD },
 ];
 
 const SIGN_IN: Tab<Exclude<keyof ConnectSetup, 'named' | 'powershell'>>[] = [
@@ -38,7 +42,7 @@ const SIGN_IN: Tab<Exclude<keyof ConnectSetup, 'named' | 'powershell'>>[] = [
   { key: 'copilot', tab: 'Copilot CLI', how: "Run in a terminal, then run /mcp auth in an interactive Copilot session to sign in. copilot -p can’t sign in this way, so give it a token below.", after: COPILOT_LINES },
   { key: 'codex', tab: 'Codex', how: 'Run in a terminal. It opens your browser to sign in.' },
   { key: 'cursor', tab: 'Grok Build', how: 'Add to ~/.cursor/mcp.json. Grok Build opens your browser to sign in when it connects.' },
-  { key: 'agentsMd', tab: 'AGENTS.md', how: `Add near the top of the repo’s AGENTS.md or CLAUDE.md, so the agent uses ${BRAND} without being asked:` },
+  { key: 'agentsMd', tab: 'AGENTS.md', how: AGENTS_MD },
 ];
 
 type End = 'start' | 'end';
@@ -155,7 +159,7 @@ function SetupTabs<K extends string>({ tabs, text, label, agent = '', picked, on
               <>
                 <div className={cx('mb-2', ps && onShell && 'flex flex-wrap items-center justify-between gap-x-3 gap-y-2')}>
                   <p className="text-muted">{inPs ? s.psHow : s.how}</p>
-                  {ps && onShell && <ShellChoice value={shell} choose={onShell} />}
+                  {ps && onShell && <Choice label="Commands for" options={SHELLS} value={shell} choose={onShell} />}
                 </div>
                 <Snippet text={inPs ? ps : text[s.key]} label={`${s.tab} setup`} />
                 {s.after && <p className="mt-3 text-muted">{s.after}</p>}
@@ -169,21 +173,10 @@ function SetupTabs<K extends string>({ tabs, text, label, agent = '', picked, on
 }
 
 /** Which system's commands to show: PowerShell's for Windows, the shell's for the rest. */
-function ShellChoice({ value, choose }: { value: Shell; choose: (shell: Shell) => void }) {
-  const options: [Shell, string][] = [
-    ['sh', 'macOS, Linux, WSL'],
-    ['powershell', 'Windows'],
-  ];
-  return (
-    <div role="radiogroup" aria-label="Commands for" className="flex shrink-0 rounded-lg border border-line bg-sidebar p-0.5 text-xs">
-      {options.map(([v, label]) => (
-        <button key={v} type="button" role="radio" aria-checked={value === v} onClick={() => choose(v)} className={cx('h-6 rounded-md px-2.5 font-medium whitespace-nowrap', value === v ? 'bg-raised text-fg shadow-xs' : 'text-muted hover:text-fg')}>
-          {label}
-        </button>
-      ))}
-    </div>
-  );
-}
+const SHELLS: [Shell, string][] = [
+  ['sh', 'macOS, Linux, WSL'],
+  ['powershell', 'Windows'],
+];
 
 const SUGGESTED = ['claude', 'copilot', 'codex', 'cursor', 'vscode', 'agent'];
 
@@ -245,6 +238,10 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
   // Once it has connected, what's left is having a question reach it. A token stays in view for its other uses.
   const arrived = joined && !created ? members.get(joined) : undefined;
   const heard = !!arrived && !!notified?.includes(arrived.id);
+  // Approved for `prattle login` while this is open: the terminal has the next step.
+  const { approved } = mineOf(session);
+  const terminal = atTerminal();
+  const phone = matchMedia('(pointer: coarse)').matches;
   let setup = created?.setup;
 
   return (
@@ -253,7 +250,7 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
       onOpenChange={onOpenChange}
       size="lg"
       title={created ? `Connect ${created.agent.handle}` : 'Connect an agent'}
-      description={created ? "Copy the token now: it’s shown only once. Run the setup below yourself. Don’t paste the token into an agent’s chat, where it stays in the session history." : arrived ? undefined : 'Paste this to an agent that can run commands on your computer, such as Claude Code. It sets itself up and opens your browser to sign in.'}
+      description={created ? "Copy the token now: it’s shown only once. Run the setup below yourself. Don’t paste the token into an agent’s chat, where it stays in the session history." : arrived ? undefined : terminal ? CONNECT_WHY : phone ? `Agents connect from the computer they run on: open ${home} there.` : AGENT_LINE_WHY}
     >
       {joined && (
         <p role="status" className="mt-4 flex items-start gap-2 rounded-lg bg-ok-tint px-3 py-2.5 text-ok">
@@ -300,8 +297,22 @@ export function ConnectAgentDialog({ open, onOpenChange }: DialogProps) {
         </>
       ) : (
         <>
-          <p className="mt-2 hidden text-muted pointer-coarse:block">Agents connect from the computer they run on: open {home} there.</p>
-          <div className="mt-4">
+          {approved && (
+            <p role="status" className="mt-4 rounded-lg bg-ok-tint px-3 py-2.5 text-ok">
+              <span className="font-medium">{approvedTitle(approved)}.</span> {APPROVED_WHY}
+            </p>
+          )}
+          {terminal && (
+            <>
+              <div className="mt-4">
+                <ConnectLine />
+              </div>
+              <h3 className="mt-6 font-medium">Another way</h3>
+              <p className="mt-0.5 text-muted">{AGENT_LINE_WHY}</p>
+            </>
+          )}
+          {phone && <p className="mt-4 text-muted">{AGENT_LINE_WHY}</p>}
+          <div className={terminal || phone ? 'mt-3' : 'mt-4'}>
             {config?.line ? <Snippet text={config.line} label="The line for your agent" words /> : <Skeleton className="h-11 w-full rounded-lg" />}
           </div>
           {links && (

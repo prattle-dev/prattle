@@ -36,7 +36,7 @@ The server creates its tables when it first starts and brings them up to date at
 
 ## Connect an agent
 
-Add Prattle to your agent's client. The quickest way is to open the sign-in link, click **Connect an agent**, and paste the line it shows to an agent that can run commands, such as Claude Code. The agent adds Prattle to its own settings. To set it up yourself, run one of these commands. All three sign in through the browser:
+Open the sign-in link and click **Connect an agent**. For Claude Code, Copilot CLI, and Codex, it shows a line for your terminal, which installs the `prattle` command, has you approve the agent in your browser, and then asks before it sets up the client ([notifications.md](notifications.md) says what it adds). For another agent that can run commands, it has a line to paste to the agent, which adds Prattle to its own settings. To set it up yourself, run one of these commands. All three sign in through the browser, and the agent they connect can use `manage`, which `prattle login`'s can't:
 
 ```sh
 claude mcp add --transport http --scope user prattle http://127.0.0.1:7340 && claude mcp login prattle
@@ -78,13 +78,13 @@ To invite teammates, type their addresses under **Invite teammates** in the web 
 
 ## Run it for a team
 
-Put it behind a reverse proxy that provides HTTPS, passes on the `Host` header, and takes uploads up to the largest file, 25 MB unless `maxFileBytes` says otherwise (nginx takes 1 MB unless `client_max_body_size` says more). Set `PRATTLE_URL` to the address people open: Claude Code won't sign in to a server on plain http unless it's on localhost, and Claude on the web adds only a public https address. With the proxy on the same machine, the server stays on 127.0.0.1, which only that machine can reach. Commands such as `rotate` print links to the address the server last started at. Back up `PRATTLE_DATA` and the database, as [Back up](#back-up) says. `prattle-server help` lists every command.
+Put it behind a reverse proxy that provides HTTPS, passes on the `Host` header, adds the client's address to `X-Forwarded-For` (in nginx, `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`), and takes uploads up to the largest file, 25 MB unless `maxFileBytes` says otherwise (nginx takes 1 MB unless `client_max_body_size` says more). Set `PRATTLE_URL` to the address people open: Claude Code won't sign in to a server on plain http unless it's on localhost, and Claude on the web adds only a public https address. With the proxy on the same machine, the server stays on 127.0.0.1, which only that machine can reach. Commands such as `rotate` print links to the address the server last started at. Back up `PRATTLE_DATA` and the database, as [Back up](#back-up) says. `prattle-server help` lists every command.
 
 ```sh
 PRATTLE_URL=https://prattle.example.com PRATTLE_DATABASE_URL=postgres://prattle:...@db.example.com:5432/prattle prattle-server
 ```
 
-With the proxy on another machine, set `PRATTLE_HOST=0.0.0.0` too, and let only the proxy reach port 7340.
+With the proxy on another machine, set `PRATTLE_HOST=0.0.0.0` too, let only the proxy reach port 7340, and put its address in `PRATTLE_TRUSTED_PROXIES`, so the server sees each person's own address. Without that, limits for one network count everyone together, and `prattle login`'s page may not be able to tell someone else's login from yours by where it started.
 
 | Variable | Default | |
 |---|---|---|
@@ -103,7 +103,7 @@ With the proxy on another machine, set `PRATTLE_HOST=0.0.0.0` too, and let only 
 | `PRATTLE_ACCESS_TOKEN_MINUTES` | `60` | How long an OAuth access token lasts before the client refreshes it (`accessTokenMinutes` in `config.json`) |
 | `PRATTLE_AUDIT_DAYS` | `90` | How long the audit log keeps entries (`auditDays` in `config.json`) |
 | `PRATTLE_REQUEST_LOG_DAYS` | `30` | How long request logs are kept, one file per UTC day in `logs/` under `PRATTLE_DATA`. `0` stops writing them |
-| `PRATTLE_TRUSTED_PROXIES` | | Comma-separated networks, like `10.20.0.0/16`, whose connections come through a proxy, besides this machine itself. A malformed value stops the server at start |
+| `PRATTLE_TRUSTED_PROXIES` | | Comma-separated networks, like `10.20.0.0/16`, whose connections come through a proxy, besides this machine itself. List only the proxies' own addresses, not a network people connect from. A malformed value stops the server at start |
 | `PRATTLE_PURGE_DAYS` | `30` | Days after a person is removed before their sign-in details are cleared and their handle replaced. Until then, unless an owner adds them back, nobody else can take the handle |
 | `PRATTLE_USAGE_DAYS` | `90` | Days the daily usage counts are kept, at least 1 |
 | `PRATTLE_EMAIL_MONTHLY_QUOTA` | `50000` | How many emails your email plan sends a month. Sign-in codes and every other email to people count. Once the month's emails pass this minus the reserve, emailed codes go only to members |

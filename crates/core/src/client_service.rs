@@ -23,9 +23,14 @@ pub fn root() -> bool {
     false
 }
 
-// Whether a program by this name is on the person's PATH.
-pub fn on_path(program: &str) -> bool {
-    std::env::var("PATH").unwrap_or_default().split(':').any(|d| !d.is_empty() && Path::new(d).join(program).is_file())
+// Where the program by this name is on the person's PATH, whose relative folders don't count: they'd be the folder the
+// person is in, whoever made it.
+pub fn program(name: &str) -> Option<PathBuf> {
+    std::env::var("PATH").unwrap_or_default().split(':').filter(|d| d.starts_with('/')).map(|d| Path::new(d).join(name)).find(|p| p.is_file())
+}
+
+pub fn on_path(name: &str) -> bool {
+    program(name).is_some()
 }
 
 // Whether this system runs one, and why not. Never for root (offer_watch).

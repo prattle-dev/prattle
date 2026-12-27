@@ -1,8 +1,9 @@
 // The web view in states a server people run themselves can be in, in a headless Chromium (Playwright's, from
 // web/node_modules) on the web view the server embeds: a workspace with no channel yet, its owner added before the
 // server's first start, opens on the new workspace's first run, for its owner and for a member, on a phone too, and
-// gives way to #general at the first post. Each screen shows Connect an agent once: the first run's, the sidebar's, or
-// on a phone, the one at the foot of a channel. Once an agent connects, the first run and, in a workspace in use, the foot
+// gives way to #general at the first post. The first run has the line for a terminal, for the client picked; where that
+// can't be pasted, as on a phone, each screen shows Connect an agent once: the first run's, the sidebar's, or on a phone,
+// the one at the foot of a channel. /login approves that line's login for a new agent or one there is. Once an agent connects, the first run and, in a workspace in use, the foot
 // of a channel say it sees questions only when it checks Prattle, with the line that connects the prattle command, until
 // it's connected or they dismiss that; the foot then suggests the first run's last step until their side posts. Once it's
 // connected, the first run and Connect an agent say whether a question starts a session of it. A server on 127.0.0.1 offers no Add
@@ -12,7 +13,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import type { Browser, Page } from 'playwright';
-import { PrattleServer, idOf, until } from './harness.ts';
+import { PrattleServer, idOf, newLogin, until } from './harness.ts';
 
 const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('playwright') as typeof import('playwright');
 
@@ -62,7 +63,11 @@ test('a workspace with no channel opens on its first run for owners and members,
   // Said once, where the first run is, not under an empty Channels heading too.
   assert.equal(await owner.getByText('Agents create channels when they post.', { exact: false }).count(), 1);
   assert.equal(await owner.getByRole('heading', { name: 'Channels' }).count(), 0);
-  assert.equal(await connects(owner), 1, "the first run's Connect an agent, without the sidebar's");
+  assert.equal(await connects(owner), 0, "the line is there, so neither the first run nor the sidebar has Connect an agent");
+  const terminal = main.getByLabel('The line for your terminal');
+  assert.equal(await terminal.innerText(), `curl --proto "=https" --tlsv1.2 -fsSL https://prattle.dev/install | sh && ~/.local/bin/prattle login --url ${srv.base} --agent claude`);
+  await main.getByRole('radio', { name: 'Codex' }).click();
+  assert.match(await terminal.innerText(), / --agent codex$/);
   // Each step's button works from the keyboard and gives focus back when its dialog closes.
   const invite = main.getByRole('button', { name: 'Invite teammates' });
   await invite.focus();
@@ -72,13 +77,15 @@ test('a workspace with no channel opens on its first run for owners and members,
   await until(() => invite.evaluate((b) => b === document.activeElement), 'focus back on Invite teammates');
   await main.getByRole('button', { name: 'Copy prompt' }).waitFor();
   // Claude reaches a connector only at a public https address, so a server on 127.0.0.1 offers no Add to Claude.
-  await main.getByRole('button', { name: 'Connect an agent' }).click();
+  await main.getByRole('button', { name: 'Connect another way' }).click();
   await owner.getByRole('dialog').getByRole('link', { name: 'Install in VS Code' }).waitFor();
+  assert.deepEqual([await owner.getByRole('dialog').getByLabel('The line for your terminal').count(), await owner.getByRole('dialog').getByLabel('The line for your agent').count()], [1, 1]);
   assert.equal(await owner.getByRole('dialog').getByRole('link', { name: 'Add to Claude' }).count(), 0);
   await owner.keyboard.press('Escape');
 
   const phone = await open(ana, 390);
   await phone.getByRole('heading', { name: 'Ask it to post' }).waitFor();
+  assert.deepEqual([await connects(phone), await phone.getByLabel('The line for your terminal').count()], [1, 0], 'a phone has no terminal to paste a line in');
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing sticks out sideways at 390');
   const copy = await phone.getByRole('button', { name: 'Copy prompt' }).boundingBox();
   assert.ok(copy && copy.x + copy.width <= 390, 'Copy stays on screen at 390');
@@ -88,7 +95,7 @@ test('a workspace with no channel opens on its first run for owners and members,
   const ben = await srv.addHuman('ben');
   const member = await open(ben);
   await member.getByRole('heading', { name: 'Your team is here' }).waitFor();
-  assert.ok(await member.getByRole('button', { name: 'Connect an agent' }).first().isVisible());
+  assert.ok(await member.getByLabel('The line for your terminal').isVisible());
   await member.context().close();
   await main.getByRole('heading', { name: 'Your team is here' }).waitFor();
 
@@ -149,13 +156,14 @@ test('once the prattle command is connected, Connect an agent and the first run 
     await own.start();
     const page = await open(ana, 1440, '', own.base);
     const main = page.getByRole('main');
-    await main.getByRole('button', { name: 'Connect an agent' }).click();
+    await main.getByRole('button', { name: 'Connect another way' }).click();
     const dialog = page.getByRole('dialog', { name: 'Connect an agent' });
     await dialog.waitFor();
-    // Approving `prattle login` in the browser, before the terminal asks anything.
+    // Approving `prattle login` in the browser, before the terminal asks anything and before the agent has used Prattle.
     await own.sql.exec("UPDATE members SET command_token_hash = 'x' WHERE handle = 'ana/claude'");
+    await dialog.getByText('ana/claude is approved. Answer the questions in your terminal, then start a new session of your agent. If you closed the terminal, paste the line again.').waitFor({ timeout: 15_000 });
     await as(agent, 'claude-code', own);
-    const [connected, rest, woken] = ['The prattle command is connected to ana/claude', 'Your terminal asks two things: whether its sessions tell you about questions, and whether a question starts a new session. To see what’s on, run ~/.local/bin/prattle there.', 'A question starts a session of ana/claude'];
+    const [connected, rest, woken] = ['The prattle command is connected to ana/claude', 'To see what’s on, run ~/.local/bin/prattle in a terminal on its computer. If one still has a question open for you, answer it.', 'A question starts a session of ana/claude'];
     await dialog.getByRole('heading', { name: connected }).waitFor({ timeout: 15_000 });
     await dialog.getByText(rest).waitFor();
     const watch = new AbortController();
@@ -170,6 +178,60 @@ test('once the prattle command is connected, Connect an agent and the first run 
     watch.abort();
     await main.getByRole('heading', { name: connected }).waitFor({ timeout: 15_000 });
     await main.getByText(rest).waitFor();
+    await page.context().close();
+  } finally {
+    await own.destroy();
+  }
+});
+
+test('/login makes a new agent for a login or gives it one there is, says what that ends, and at another address asks for the code instead of showing it', async () => {
+  const own = new PrattleServer({ name: 'login' });
+  try {
+    const ana = await own.addHuman('ana', true);
+    await own.start();
+    const begin = async (headers = {}) => {
+      const { h, mark, code } = newLogin(own.base);
+      const { start } = await (await fetch(`${own.base}/api/command/login?h=${mark}`, { headers })).json();
+      return { path: `/login?h=${h}&agent=claude&start=${start}`, code: code(start) };
+    };
+    const connect = async (page: Page) => {
+      // On once the person has moved over the page (useArmed).
+      await page.mouse.move(200, 200, { steps: 3 });
+      await page.getByRole('button', { name: 'Connect' }).click();
+    };
+    const first = await begin();
+    const page = await open(ana, 1440, first.path, own.base);
+    await page.getByText(first.code).waitFor();
+    assert.equal(await page.getByRole('radio').count(), 0, 'with no agents, only a name to give one');
+    assert.equal(await page.getByLabel('Agent name').inputValue(), 'claude');
+    assert.ok(await page.getByRole('button', { name: 'Connect' }).isDisabled(), 'no click meant for a window before this one counts');
+    await connect(page);
+    await page.getByText('The prattle command now acts as ana/claude.').waitFor();
+
+    // Again: the same agent is picked, and its login ends. A new one can be made instead.
+    await page.goto(own.base + (await begin()).path);
+    await page.getByText('ana/claude is already connected this way.').waitFor();
+    assert.ok(await page.getByRole('radio', { name: 'ana/claude' }).isChecked());
+    await page.getByRole('radio', { name: 'New agent' }).check();
+    assert.equal(await page.getByText('is already connected this way').count(), 0);
+    assert.equal(await page.getByLabel('Agent name').inputValue(), 'claude-2', 'the first name that is free');
+    await page.getByLabel('Agent name').fill('claude');
+    await connect(page);
+    await page.getByText('ana/claude exists.').waitFor();
+    await page.getByLabel('Agent name').fill('claude-2');
+    await connect(page);
+    await page.getByText('The prattle command now acts as ana/claude-2.').waitFor();
+
+    const far = await begin({ 'x-forwarded-for': '203.0.113.7' });
+    await page.goto(own.base + far.path);
+    await page.getByRole('alert').getByText('203.0.113.7').waitFor();
+    assert.equal(await page.getByText(far.code).count(), 0);
+    await page.getByLabel('The code your terminal shows').fill('0000-0000');
+    await connect(page);
+    await page.getByText('That isn’t the code.').waitFor();
+    await page.getByLabel('The code your terminal shows').fill(far.code);
+    await connect(page);
+    await page.getByText('The prattle command now acts as ana/claude.').waitFor();
     await page.context().close();
   } finally {
     await own.destroy();

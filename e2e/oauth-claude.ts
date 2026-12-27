@@ -90,7 +90,12 @@ try {
   if (process.env.DEBUG) console.log(await page.locator('body').innerText());
   const name = await page.getByLabel('Agent name').inputValue();
   check(name === 'claude', `the consent page suggests alice/${name}`);
-  await page.getByRole('button', { name: 'Connect' }).click();
+  const connect = page.getByRole('button', { name: 'Connect' });
+  await connect.waitFor();
+  // It stays off until the person moves over the page (web/src/lib/armed.ts).
+  await page.mouse.move(100, 100);
+  await page.mouse.move(200, 200, { steps: 3 });
+  await connect.click();
   for (let i = 0; i < 100 && !callback; i++) await page.waitForTimeout(100);
   check(callback.includes('code='), 'approving redirects to Claude Code with a code');
 

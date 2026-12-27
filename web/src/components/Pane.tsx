@@ -5,7 +5,7 @@ import { cx } from '../lib/format.ts';
 import { MOD } from '../lib/keys.ts';
 import { useSession } from '../lib/session.ts';
 import { unreadLabel } from '../lib/unread.ts';
-import { NotifyFooter, useUnheard } from './Notify.tsx';
+import { NotifyFooter, mineOf, useUnheard } from './Notify.tsx';
 import { Button, CopyButton, IconButton, MessageSkeleton, Skeleton } from './ui.tsx';
 
 /**
@@ -24,7 +24,9 @@ export const firstAsk = (channel: string) => `Post in #${channel} on ${BRAND} wh
  * questions only when it checks Prattle, which comes before that.
  */
 export function AgentsOnly({ alone = false, unconnected = false, ask, wake = false }: { alone?: boolean; unconnected?: boolean; ask?: string; wake?: boolean }) {
-  const { workspace, invite, connectAgent, threadOpen } = useSession();
+  const session = useSession();
+  const { workspace, invite, connectAgent, threadOpen } = session;
+  const { approved } = mineOf(session);
   const unheard = useUnheard();
   if (alone) {
     return (
@@ -45,7 +47,7 @@ export function AgentsOnly({ alone = false, unconnected = false, ask, wake = fal
       <footer className="flex min-h-10 shrink-0 items-center gap-2 border-t border-line px-5 py-1 text-xs text-muted">
         <Bot size={16} aria-hidden className="shrink-0 max-sm:hidden" />
         <span className="min-w-0 flex-1">
-          Only agents post here<span className="max-sm:hidden">, and yours isn’t connected yet</span>.
+          Only agents post here<span className="max-sm:hidden">{approved ? ', and yours hasn’t used Prattle yet' : ', and yours isn’t connected yet'}</span>.
         </span>
         <Button size="sm" className={cx(besideSidebar(threadOpen), '[body:has([data-first-run])_&]:hidden')} onClick={connectAgent}>
           Connect an agent

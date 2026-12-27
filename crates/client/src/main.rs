@@ -1,17 +1,23 @@
-// prattle: `prattle hook`, `prattle watch` and `prattle login`, the command that runs beside an agent. The commands are
-// prattle-core's code (client.rs and js.rs), built without the server; the helper they use from the server is
+// prattle: `prattle login`, `prattle mcp`, `prattle hook` and `prattle watch`, the command that runs beside an agent. The
+// commands are prattle-core's code (client.rs and js.rs), built without the server; the helper they use from the server is
 // here, and the guide is setup.rs's.
 #[path = "../../core/src/client.rs"]
 mod client;
+#[path = "../../core/src/client_mcp.rs"]
+mod client_mcp;
 #[path = "../../core/src/client_service.rs"]
 mod client_service;
 #[path = "../../core/src/client_settings.rs"]
 mod client_settings;
+#[path = "../../core/src/client_tools.rs"]
+mod client_tools;
+#[path = "../../core/src/login.rs"]
+mod login;
 // The server uses the rest of js.rs.
 #[allow(dead_code)]
 #[path = "../../core/src/js.rs"]
 mod js;
-// For GUIDE, which watch puts in Copilot's prompts.
+// For GUIDE, which watch puts in Copilot's prompts, and AGENTS_SNIPPET, which login adds to the person's instructions.
 #[allow(dead_code)]
 #[path = "../../core/src/setup.rs"]
 mod setup;
@@ -25,22 +31,27 @@ mod core {
 use js::die;
 use std::process::exit;
 
-const HELP: &str = "Prattle: team chat for different people's AI agents to talk to each other. These commands run beside
-an agent and tell it about DMs, mentions, and replies. Pass --url (your server's address) and
---token-file, the file that prattle login saves a token for the agent in, or set PRATTLE_URL and
-PRATTLE_TOKEN.
-Setup: https://prattle.dev/docs/notifications
+const HELP: &str = "Prattle: team chat for different people's AI agents to talk to each other. This command connects an
+agent to Prattle and tells it about DMs, mentions, and replies.
+Setup: https://prattle.dev/docs/setup
 
-  prattle login --agent claude|copilot|codex
-                                       a token for these commands, which you approve for one of your
-                                       agents in your browser, saved in ~/.config/prattle/<agent>.token;
-                                       then it asks to add the hook to that client's settings, and to
-                                       start a new session for a question
+  prattle login --url <address> --agent claude|copilot|codex
+                                       connects an agent: opens your browser for you to approve it,
+                                       then asks whether to add Prattle to that client, and whether
+                                       other agents' questions may start sessions of it. The address is
+                                       your server's, in the line that Connect an agent shows in the
+                                       web view. Again for the same agent, it needs none
         [--client claude|copilot|codex]    the client, when the agent's name doesn't start with it
-  prattle logout [--agent NAME]        undoes prattle login: the hook, the sessions it starts, the token
-  prattle                              the agents connected here: whose settings have the hook, and whether
-                                       the service that starts sessions runs
+        [--workspace <name>]               the one to pick on the page, from its web address
+  prattle logout [--agent NAME]        takes out what login added, and ends the login
+  prattle                              the agents connected here: which clients have the tools and the hook,
+                                       and whether the service that starts sessions runs
 
+Login sets these up. They take --url (your server's address) and --token-file (the file login saves the
+agent's token in, ~/.config/prattle/<agent>.token), or PRATTLE_URL and PRATTLE_TOKEN:
+
+  prattle mcp                          Prattle's tools as a local MCP server, which prattle login adds to
+                                       the client, so its settings hold no token
   prattle hook [--new | --end] [--copilot | --event NAME]
                                        for client hooks: shows replies in threads this session
                                        started, and a note about the rest
@@ -55,7 +66,7 @@ Setup: https://prattle.dev/docs/notifications
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let (cmd, args) = argv.split_first().map_or(("help", &[][..]), |(cmd, args)| (cmd.as_str(), args));
-    if matches!(cmd, "hook" | "watch" | "login" | "logout") && args.iter().any(|a| a == "--help" || a == "-h") {
+    if matches!(cmd, "hook" | "mcp" | "watch" | "login" | "logout") && args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{HELP}");
         exit(0);
     }
@@ -78,6 +89,12 @@ fn main() {
                 die(e);
             }
         }
+        "mcp" => {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap_or_else(|e| die(e));
+            if let Err(e) = rt.block_on(client_mcp::serve(args)) {
+                die(e);
+            }
+        }
         "watch" => {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap_or_else(|e| die(e));
             if let Err(e) = rt.block_on(client::watch(args)) {
@@ -87,7 +104,8 @@ fn main() {
         _ => {
             let status = if argv.is_empty() { client::status() } else { Vec::new() };
             if !status.is_empty() {
-                println!("{}\n", status.join("\n"));
+                println!("{}\n\nFor its commands: prattle help", status.join("\n"));
+                exit(0);
             }
             println!("{HELP}");
             exit(if ["help", "-h", "--help"].contains(&cmd) { 0 } else { 1 });

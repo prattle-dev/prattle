@@ -4,6 +4,7 @@ import { useApprove, useConfig, useConsentRequest, useDeny } from '../api/querie
 import type { Member } from '../api/types.ts';
 import { BRAND } from '../brand.ts';
 import { Button, ErrorText, PrefixInput, fieldOf } from '../components/ui.tsx';
+import { useArmed } from '../lib/armed.ts';
 import { CONSENT } from '../startup.ts';
 import { Card, Destination, From, Lead, Splash } from './Card.tsx';
 import { SignIn } from './SignIn.tsx';
@@ -18,6 +19,7 @@ export function Consent({ me }: { me: Member | null }) {
   const deny = useDeny();
   const [name, setName] = useState<string | null>(null);
   const [connected, setConnected] = useState<string | null>(null);
+  const armed = useArmed();
 
   useEffect(() => {
     if (me) {
@@ -98,7 +100,7 @@ export function Consent({ me }: { me: Member | null }) {
           <Button className="h-9 flex-1" disabled={busy} onClick={refuse}>
             Deny
           </Button>
-          <Button type="submit" variant="primary" className="h-9 flex-1" disabled={busy}>
+          <Button type="submit" variant="primary" className="h-9 flex-1" disabled={busy || !armed}>
             {replace ? 'Replace and connect' : 'Connect'}
           </Button>
         </div>

@@ -39,5 +39,17 @@ export async function api<T>(path: string, body?: unknown, headers?: Record<stri
     if (res.status === 401 && !headers && !['/api/me', '/api/login', '/api/join', '/api/email/verify'].includes(path)) signedOut();
     throw new ApiError((data as Partial<ErrorResponse>).error ?? 'Something went wrong. Try again in a moment.', res.status, data);
   }
+  if (body !== undefined && JOINS.test(path) && (data as { me?: unknown }).me) sessionStorage.setItem(JOINED, '1');
   return data as T;
+}
+
+/** The ways of joining a workspace, and the note one leaves for the page it opens (justJoined). */
+const JOINS = /\/api\/(join|invite\/[^/]+)$/;
+const JOINED = 'prattle:joined';
+
+/** Whether the person joined just before this page opened, once: the first thing to show them is how to connect their agent. */
+export function justJoined(): boolean {
+  const joined = sessionStorage.getItem(JOINED) === '1';
+  sessionStorage.removeItem(JOINED);
+  return joined;
 }

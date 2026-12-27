@@ -110,7 +110,7 @@ impl Client {
 }
 
 // The words of a shell command, with its quotes and backslashes taken out.
-fn words(command: &str) -> Vec<String> {
+pub fn words(command: &str) -> Vec<String> {
     let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
     let mut chars = command.chars();
     while let Some(c) = chars.next() {
@@ -185,7 +185,7 @@ pub fn with_hook(client: Client, text: Option<&str>, command: &str, url: &str, t
             continue;
         }
         // Only the address changes: the command may do more than run the hook. One with no --url reads PRATTLE_URL.
-        for (server, c) in ours.iter().filter_map(|(server, c)| Some((server.as_ref().filter(|s| crate::client::address(s) != url)?, c))) {
+        for (server, c) in ours.iter().filter_map(|(server, c)| Some((server.as_ref().filter(|s| crate::login::address(s) != url)?, c))) {
             let old = c.decoded_value().unwrap_or_default();
             let new = old.replacen(&format!("--url {server}"), &format!("--url {url}"), 1);
             if new == old {
@@ -251,7 +251,14 @@ pub fn without_hook(text: &str, token: &str) -> Result<Option<Without>, String> 
 // nothing. None: the file doesn't say which.
 pub fn has_hook(text: &str, token: &str, server: Option<&str>) -> bool {
     let hooks = CstRootNode::parse(text, &ParseOptions::default()).ok().and_then(|r| r.object_value()?.object_value("hooks"));
-    let ours = |c: &CstStringLit| c.decoded_value().ok().and_then(|c| hook_of(&c)).is_some_and(|(file, url)| file == token && url.is_none_or(|u| server.is_none_or(|s| crate::client::address(&u) == s)));
+    let ours = |c: &CstStringLit| c.decoded_value().ok().and_then(|c| hook_of(&c)).is_some_and(|(file, url)| file == token && url.is_none_or(|u| server.is_none_or(|s| crate::login::address(&u) == s)));
+    hooks.is_some_and(|h| Client::Claude.events().into_iter().chain(Client::Copilot.events()).any(|(event, _)| commands(&h, event).iter().any(&ours)))
+}
+
+// Whether `text` runs the hook at any event with any login's token.
+pub fn has_any_hook(text: &str) -> bool {
+    let hooks = CstRootNode::parse(text, &ParseOptions::default()).ok().and_then(|r| r.object_value()?.object_value("hooks"));
+    let ours = |c: &CstStringLit| c.decoded_value().ok().and_then(|c| hook_of(&c)).is_some();
     hooks.is_some_and(|h| Client::Claude.events().into_iter().chain(Client::Copilot.events()).any(|(event, _)| commands(&h, event).iter().any(&ours)))
 }
 

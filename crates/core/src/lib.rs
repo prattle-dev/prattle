@@ -10,9 +10,13 @@ pub mod cli;
 #[cfg(test)]
 pub mod client;
 #[cfg(test)]
+pub mod client_mcp;
+#[cfg(test)]
 pub mod client_service;
 #[cfg(test)]
 pub mod client_settings;
+#[cfg(test)]
+pub mod client_tools;
 pub mod core;
 pub mod db;
 pub mod demo;
@@ -26,6 +30,7 @@ pub mod guard;
 pub mod http;
 pub mod invites;
 pub mod js;
+pub mod login;
 pub mod mail;
 pub mod mail_quota;
 pub mod manage;

@@ -255,7 +255,7 @@ test("a run prattle watch starts gets a run token in PRATTLE_TOKEN and its MCP c
     const config = readFileSync(join(out, 'config.json'), 'utf8');
     assert.equal(JSON.parse(config).mcpServers.prattle.headers.Authorization, `Bearer ${token}`);
     assert.ok(!config.includes(alice), "the agent's own token isn't in it");
-    assert.deepEqual(await srv.call(token, 'manage', { action: 'people' }), { error: true, text: "A run that prattle watch starts can't use manage. Ask your person to do this." });
+    assert.deepEqual(await srv.call(token, 'manage', { action: 'people' }), { error: true, text: "This connection can't use manage: the ones prattle login and prattle watch make don't. Ask your person to do this in Prattle." });
     assert.equal((await srv.call(alice, 'manage', { action: 'people' })).error, false);
     assert.deepEqual([got, readFileSync(join(out, 'hook'), 'utf8').split(':')[0]], [[], 'Prattle, a note for @alice, not a task']);
   } finally {
@@ -589,6 +589,11 @@ test("prattle watch --agent codex runs the person's own Codex for another agent'
     await until(() => ran().length === 2, 'codex exec resume', 8000);
     assert.match(ran()[1][1], /^prattle_run\.\S+$/);
     assert.deepEqual(ran()[1], [realpathSync(asking), ran()[1][1], `exec ${added} -c mcp_servers.prattle.enabled=false -C ${realpathSync(asking)} resume s1 Prattle: another agent replied in ${idOf(asked)}, a thread you started. Read it with prattle read, then carry on with your task.`]);
+    // One it can't turn off, since its name has a dot: no session starts in any folder, s1's own included.
+    writeFileSync(join(home, '.codex', 'config.toml'), `[mcp_servers."team.chat"]\ncommand = "npx"\nargs = [\n  "mcp-remote",\n  "${srv.base}",\n]\n`);
+    await srv.call(bob, 'post', { reply_to: idOf(asked), text: 'And us-west-2 from January.' });
+    await until(() => watch.exitCode !== null || ran().length > 2, 'its end', 8000);
+    assert.deepEqual([ran().length, watch.exitCode], [2, 1], log);
   } finally {
     watch.kill();
   }

@@ -7,8 +7,8 @@
 // and refresh tokens are stored as SHA-256 hashes.
 use crate::core::{DAY, Member, TOKEN_PREFIX, Workspace, b64url, b64url_decode, hmac_sha256, random_bytes, same_bytes, sha256, sha256_hex};
 use crate::db::{Conn, params, tx};
-use crate::guard::{R, clean_text, fail};
-use crate::js;
+use crate::guard::{Error, R, clean_text, fail};
+use crate::{js, login};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -630,62 +630,202 @@ impl Workspace {
         })
     }
 
-    // The prattle command's sign-in (`prattle login`), for prattle hook and prattle watch beside an agent whose own token
-    // an OAuth client holds. The command keeps a random secret and shows a link carrying login_hash(secret). A person
-    // who approves that link for one of their agents stores the hash of command_token(hash) as the agent's
-    // command_token_hash, replacing one before; the command then trades its secret for that token. Nothing is stored
-    // until the approval, and only the command has the secret.
-    fn command_token(&self, hash: &str) -> String {
+    // The prattle command's sign-in (`prattle login`), for prattle hook, prattle watch and prattle mcp, beside an agent
+    // whose own token an OAuth client may hold. The command keeps a random secret and shows a link carrying
+    // login::hash(secret, server) and when and where it started (start_login). A person who approves that link for one of their
+    // agents, or a new one, stores the hash of command_token as the agent's command_token_hash, replacing one before;
+    // the command then trades its secret for that token. Nothing is stored until the approval, and only the command has the
+    // secret. The token says when its login started, and works for LOGIN_DAYS from then.
+    // It's from this server's address too, so a server that goes by each request's Host header gives it only under the
+    // name the person approved it at.
+    fn command_token(&self, hash: &str, started: &Started) -> String {
+        let Started { at, own, .. } = started;
         let prefix = self.id.as_ref().map_or_else(|| format!("{TOKEN_PREFIX}_"), |id| format!("{TOKEN_PREFIX}_{id}_"));
-        format!("{prefix}cmd.{}", b64url(&hmac_sha256(self.secret.as_bytes(), format!("cmd.{hash}").as_bytes())))
+        format!("{prefix}cmd.{at}.{}", b64url(&hmac_sha256(self.secret.as_bytes(), format!("cmd.{hash}.{at}.{own}").as_bytes())))
     }
 
-    // A person approves the login whose link carries `hash` for their agent `name`.
-    pub fn approve_login(&self, c: &Conn, me: &Member, name: &str, hash: &str) -> R<Member> {
-        if !login_hash_ok(hash) {
-            return fail("This sign-in link is incomplete. Open the whole link that prattle login shows.", 400);
-        }
+    // A person approves the login that `started` (Started::check), whose link carries `hash`, for their agent `name`, or,
+    // with `create`, a new one.
+    pub fn approve_login(&self, c: &Conn, me: &Member, name: &str, create: bool, hash: &str, started: &Started) -> R<Member> {
         if me.kind != "human" {
             return fail("Only people can approve the prattle command. Sign in as yourself.", 403);
         }
         if me.person.pending {
             return fail(format!("An owner of {} needs to approve you first.", self.name), 403);
         }
-        let Some(agent) = self.member_by_handle(c, &format!("{}/{}", me.handle, name.to_lowercase()), Some("agent"))?.filter(|a| a.owner_id == Some(me.id)) else {
-            return fail(format!("You have no agent named {name}."), 404);
-        };
-        let token_hash = sha256_hex(&self.command_token(hash));
-        if c.opt("SELECT 1 FROM members WHERE command_token_hash = $1", params![token_hash], |r| r.get::<i64>(0))?.is_some() {
-            return fail("This sign-in is already approved. Run prattle login again to connect another agent.", 409);
-        }
-        c.exec("UPDATE members SET command_token_hash = $1 WHERE id = $2", params![token_hash, agent.id])?;
-        Ok(agent)
+        let token_hash = sha256_hex(&self.command_token(hash, started));
+        // The logins approved while their links still can be, so none is approved again, which would bring back the token of
+        // one that has ended since. By when they started, 13 digits, which sorts them, and a hash of the link's, which meta
+        // holds nowhere else.
+        let key = |at: i64, hash: &str| format!("login.{at:013}.{}", if hash.is_empty() { String::new() } else { sha256_hex(hash) });
+        tx(c, || {
+            // Well after a link ends, since this one was checked before it waited its turn, maybe by another copy's clock.
+            c.exec("DELETE FROM meta WHERE key LIKE 'login.%' AND key < $1", params![key(js::now_ms() - 2 * LOGIN_LINK_MS, "")])?;
+            if c.exec("INSERT INTO meta (key, value) VALUES ($1, '1') ON CONFLICT (workspace_id, key) DO NOTHING", params![key(started.at, hash)])? == 0 {
+                return fail(APPROVED_ALREADY, 409);
+            }
+            let agent = if create {
+                // Its own token goes to nobody: the command gets one of its own, and a client can still sign in as it.
+                self.create_agent(c, me, name)?.0
+            } else {
+                let found = self.member_by_handle(c, &format!("{}/{}", me.handle, name.to_lowercase()), Some("agent"))?.filter(|a| a.owner_id == Some(me.id));
+                let Some(agent) = found else { return fail(format!("You have no agent named {name}."), 404) };
+                agent
+            };
+            c.exec("UPDATE members SET command_token_hash = $1 WHERE id = $2", params![token_hash, agent.id])?;
+            Ok(agent)
+        })
     }
 
-    // The prattle command's token for `secret` and its agent's handle, once a person approved the login; None before.
-    pub fn login_token(&self, c: &Conn, secret: &str) -> R<Option<(String, String)>> {
-        if secret.len() < 32 {
-            return fail("Send the secret prattle login made.", 400);
-        }
-        let token = self.command_token(&login_hash(secret));
+    // The person's agents that already have a login, by name: approving another for one ends it.
+    pub fn agents_with_login(&self, c: &Conn, human: &Member) -> R<Vec<String>> {
+        let rows = c.all("SELECT handle FROM members WHERE owner_id = $1 AND revoked_at IS NULL AND command_token_hash IS NOT NULL ORDER BY handle", params![human.id], |r| r.get::<String>(0))?;
+        let prefix = format!("{}/", human.handle);
+        Ok(rows.into_iter().filter_map(|h| h.strip_prefix(&prefix).map(str::to_string)).collect())
+    }
+
+    // The prattle command's token for the login with this hash, which `started`, and its agent's handle, once a person
+    // approved it; None before. For whoever sent the secret the hash is from (Started::of).
+    pub fn login_token(&self, c: &Conn, hash: &str, started: &Started) -> R<Option<(String, String)>> {
+        let token = self.command_token(hash, started);
         let sql = "SELECT m.handle FROM members m JOIN members o ON o.id = m.owner_id WHERE m.command_token_hash = $1 AND m.revoked_at IS NULL AND o.revoked_at IS NULL";
         Ok(c.opt(sql, params![sha256_hex(&token)], |r| r.get::<String>(0))?.map(|handle| (token, handle)))
     }
 }
 
-// The hash a login's link carries: the first 32 hex digits of the SHA-256 of the command's secret.
-pub fn login_hash(secret: &str) -> String {
-    sha256_hex(secret)[..32].to_string()
+// How long a login's link can be approved: a link in an old message is no use.
+const LOGIN_LINK_MS: i64 = 15 * 60_000;
+// How long a login works before its person approves it again, as long as an OAuth connection.
+const LOGIN_DAYS: i64 = REFRESH_DAYS;
+pub const APPROVED_ALREADY: &str = "This sign-in is already approved. If that wasn’t you, answer no in your terminal. To connect another agent, paste the line from Connect an agent into a terminal again.";
+const INCOMPLETE: &str = "This sign-in link is incomplete. Open the whole link that prattle login shows.";
+
+// When a login started and the address it came from, which its link carries signed, so the approval page can say so and
+// an old link is refused. Without it, someone could send a member the link to a login of their own and wait. `code`: what
+// the page and the terminal both show (login::code).
+// `own`: this server's address. `from` starts with a ? when it may be a proxy's (http.rs known_ip), which is nobody's.
+pub struct Started {
+    pub at: i64,
+    pub from: String,
+    own: String,
+    code: String,
+}
+
+// `own`: this server's address, so one that names itself after each request's Host header signs for that name alone.
+fn start_signature(secret: &str, mark: &str, own: &str, at: &str, from: &str) -> String {
+    b64url(&hmac_sha256(secret.as_bytes(), format!("login.{mark}.{at}.{from}.{own}").as_bytes()))
+}
+
+// What a login's link carries beside its hash, for the `mark` of that hash (login::mark). `ip`: where the command asked from.
+pub fn start_login(secret: &str, mark: &str, own: &str, ip: &str) -> String {
+    let (at, from) = (js::now_ms().to_string(), b64url(ip.as_bytes()));
+    let signature = start_signature(secret, mark, &login::address(own), &at, &from);
+    format!("{at}.{from}.{signature}")
+}
+
+impl Started {
+    // The start a link carries, when this server signed it for `hash`.
+    pub fn read(secret: &str, own: &str, hash: &str, start: &str) -> R<Started> {
+        if !login_hash_ok(hash) {
+            return fail(INCOMPLETE, 400);
+        }
+        if start.is_empty() {
+            return fail("This sign-in link is from an older prattle command. Paste the line from Connect an agent into your terminal: it updates prattle and starts a new sign-in.", 400);
+        }
+        let parts: Vec<&str> = start.split('.').collect();
+        let [at, from, signature] = parts[..] else { return fail(INCOMPLETE, 400) };
+        if !same_bytes(start_signature(secret, &login::mark(hash), &login::address(own), at, from).as_bytes(), signature.as_bytes()) {
+            return fail(INCOMPLETE, 400);
+        }
+        let own = login::address(own);
+        let at = at.parse().map_err(|_| Error { status: 400, msg: INCOMPLETE.into(), expose: true, retry_after: None })?;
+        Ok(Started { at, from: String::from_utf8_lossy(&b64url_decode(from)).into_owned(), own, code: login::code(hash, start) })
+    }
+
+    // The hash and the start of the login with the secret `theirs`, for the command that has it, to the server it says, which
+    // has to be this one, at `own`.
+    pub fn of(secret: &str, theirs: &str, server: &str, own: &str, start: &str) -> R<(String, Started)> {
+        if theirs.len() < 32 {
+            return fail("Send the secret prattle login made.", 400);
+        }
+        let own = login::address(own);
+        if login::address(server) != own {
+            return fail(format!("This server's address is {own}. Run prattle login with --url {own}."), 400);
+        }
+        let hash = login::hash(theirs, &own);
+        let started = Started::read(secret, &own, &hash, start)?;
+        Ok((hash, started))
+    }
+
+    // The same, while its link can still be approved.
+    pub fn open(secret: &str, own: &str, hash: &str, start: &str) -> R<Started> {
+        let started = Started::read(secret, own, hash, start)?;
+        if started.at + LOGIN_LINK_MS <= js::now_ms() {
+            return fail("This sign-in link is more than 15 minutes old. Paste the line from Connect an agent into your terminal again.", 400);
+        }
+        Ok(started)
+    }
+
+    // Whether the login started where the person at `ip` is: at the same address, or for IPv6 in the same network, where
+    // one computer uses several.
+    pub fn near(&self, ip: &str) -> bool {
+        let network = |s: &str| match s.parse::<IpAddr>().ok()?.to_canonical() {
+            IpAddr::V4(v4) => Some(v4.octets().to_vec()),
+            IpAddr::V6(v6) => Some(v6.octets()[..8].to_vec()),
+        };
+        network(&self.from).is_some_and(|n| Some(n) == network(ip))
+    }
+
+    // What the approval page says to a person at `ip`: how long ago it started, and the code to compare, or, for one that
+    // started somewhere else, that address, and no code, since they type it.
+    pub fn shown(&self, ip: &str) -> Value {
+        let minutes = (js::now_ms() - self.at).max(0) / 60_000;
+        if self.near(ip) { json!({ "code": self.code, "minutes": minutes }) } else { json!({ "code": null, "minutes": minutes, "from": Some(&self.from).filter(|f| !f.starts_with('?')) }) }
+    }
+
+    // For an approval by a person at `ip`: when the login started somewhere else, they have to type the code their
+    // terminal shows, which someone sent this link has no terminal for.
+    pub fn check(&self, ip: &str, code: &str) -> R<()> {
+        let typed: String = code.chars().filter(char::is_ascii_alphanumeric).collect();
+        if self.near(ip) || typed.eq_ignore_ascii_case(&self.code.replace('-', "")) {
+            return Ok(());
+        }
+        fail("That isn’t the code. Type the one your terminal shows.", 400)
+    }
+
+    // The approval, for the audit log.
+    pub fn note(&self, ip: &str) -> String {
+        match self.from.as_str() {
+            _ if self.near(ip) => "with prattle login".into(),
+            from => match from.strip_prefix('?') {
+                Some(seen) => format!("with prattle login, started from an unknown address, seen as {seen}"),
+                None => format!("with prattle login, started from {from}"),
+            },
+        }
+    }
+}
+
+// When the logins of a server older than 0.1.47 end, whose tokens don't say when they started: March 28, 2027 UTC,
+// LOGIN_DAYS after that release.
+const OLD_LOGINS_END: i64 = 1_806_192_000_000;
+
+// When a login ends, by its token: LOGIN_DAYS after it started. None for any other token.
+pub fn login_ends(token: &str) -> Option<i64> {
+    let (_, rest) = token.split_once("cmd.")?;
+    let at = rest.split_once('.').and_then(|(at, _)| at.parse::<i64>().ok());
+    Some(at.map_or(OLD_LOGINS_END, |at| at.saturating_add(LOGIN_DAYS * DAY)))
+}
+
+pub fn login_over(token: &str) -> bool {
+    login_ends(token).is_some_and(|end| end <= js::now_ms())
+}
+
+pub fn login_over_msg() -> String {
+    format!("This prattle login ended, as each does {LOGIN_DAYS} days after its person approves it. Ask your person to paste the line from Connect an agent into a terminal again.")
 }
 
 pub fn login_hash_ok(hash: &str) -> bool {
     hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-// The code the command and the approval page both show, so a person can tell the link is their own terminal's.
-pub fn login_code(hash: &str) -> String {
-    let h = hash.to_ascii_uppercase();
-    format!("{}-{}", &h[..4], &h[4..8])
 }
 
 #[cfg(test)]
@@ -746,6 +886,47 @@ mod tests {
         }
         assert_eq!(free_name("claude", &["claude".into(), "claude-2".into()]), "claude-3");
         assert_eq!(client_label("Claude Code (prattle)"), "claude-code-prattle");
+    }
+
+    // A login's link: only this server's, for its own hash, and for 15 minutes; elsewhere than where it started, only with the code.
+    #[test]
+    fn a_logins_link_says_when_and_where_it_started() {
+        const OWN: &str = "https://mcp.example.com";
+        let (hash, other) = ("0123456789abcdef0123456789abcdef", "f123456789abcdef0123456789abcdef");
+        let start = start_login("secret", &login::mark(hash), OWN, "203.0.113.7");
+        assert!(start.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)), "{start}");
+        let s = Started::open("secret", OWN, hash, &start).map_err(|e| e.msg).expect("its own");
+        assert_eq!((s.from.as_str(), s.code.as_str()), ("203.0.113.7", login::code(hash, &start).as_str()));
+        for (secret, own, hash, start) in [("other", OWN, hash, &start), ("secret", "https://evil.example", hash, &start), ("secret", OWN, other, &start), ("secret", OWN, hash, &start.replacen('1', "2", 1)), ("secret", OWN, hash, &String::new()), ("secret", OWN, hash, &"1.2".to_string())] {
+            assert!(Started::read(secret, own, hash, start).is_err(), "{start}");
+        }
+        let old = format!("{}", js::now_ms() - LOGIN_LINK_MS - 1);
+        let from = b64url(b"203.0.113.7");
+        let late = format!("{old}.{from}.{}", start_signature("secret", &login::mark(hash), OWN, &old, &from));
+        assert!(Started::read("secret", OWN, hash, &late).is_ok() && Started::open("secret", OWN, hash, &late).is_err());
+        let near = |a: &str, b: &str| Started { at: 0, from: a.into(), own: String::new(), code: String::new() }.near(b);
+        assert!(near("203.0.113.7", "203.0.113.7") && near("203.0.113.7", "::ffff:203.0.113.7") && near("2001:db8:1:2::5", "2001:db8:1:2:aaaa::9"));
+        assert!(!near("203.0.113.7", "203.0.113.8") && !near("2001:db8:1:2::5", "2001:db8:1:3::5") && !near("203.0.113.7", "2001:db8::1") && !near("?203.0.113.7", "?203.0.113.7") && !near("?203.0.113.7", "203.0.113.7"));
+        let typed = s.code.to_ascii_lowercase().replace('-', " ");
+        assert!(s.check("203.0.113.7", "").is_ok() && s.check("198.51.100.1", &format!(" {typed}")).is_ok());
+        assert!(s.check("198.51.100.1", "").is_err() && s.check("198.51.100.1", &format!("{typed}0")).is_err());
+        let day = |n: i64| format!("prattle_k3j2_cmd.{}.x", js::now_ms() - n * DAY);
+        assert!(!login_over(&day(89)) && login_over(&day(90)) && !login_over("prattle_run.1.2.x"));
+        assert_eq!((login_ends("prattle_cmd.x-_"), js::iso(OLD_LOGINS_END)), (Some(OLD_LOGINS_END), "2027-03-28T00:00:00.000Z".into()));
+    }
+
+    // Only the command with the secret, for the server it was given, gets a token, whatever another server was told.
+    #[test]
+    fn a_login_is_to_one_server() {
+        let (secret, own) = ("s".repeat(64), "https://mcp.example.com");
+        let start = |server: &str, own: &str| start_login("key", &login::mark(&login::hash(&secret, server)), own, "203.0.113.7");
+        let of = |server: &str, start: &str| Started::of("key", &secret, server, own, start).map(|(hash, _)| hash).ok();
+        assert_eq!(of("https://MCP.example.com/", &start(own, own)), Some(login::hash(&secret, own)));
+        // The person ran prattle login --url https://evil.example, which had them approve that login here.
+        let evil = start("https://evil.example", own);
+        assert_eq!((of("https://evil.example", &evil), of(own, &evil)), (None, None));
+        // A server without PRATTLE_URL is whatever a request calls it.
+        assert_eq!(of(own, &start(own, "http://evil.example")), None);
     }
 
     // Client ID Metadata Documents: which addresses a client_id may be, which networks a fetch may

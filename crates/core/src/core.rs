@@ -353,7 +353,8 @@ pub struct Member {
     pub access: Option<String>,
     // When an agent's inbox last carried the guide.
     pub guided_at: Option<i64>,
-    // Signed in with a run token, which `prattle watch` gives a run it starts (Workspace::run_token): no manage.
+    // Signed in with a run token, which `prattle watch` gives a run it starts and `prattle mcp` uses for a session
+    // (Workspace::run_token): no manage.
     pub run: bool,
     // Signed in with the prattle command's token (`prattle login`, Workspace::command_token): only the hook's check,
     // watch's stream and run tokens accept it.
@@ -1343,17 +1344,18 @@ impl Workspace {
     }
 
     // A run token for agent `me`: what `prattle watch` gives each run it starts, so the run never holds the agent's
-    // own token, and can't use manage with this one. prattle_[<id>_]run.<agent>.<expires>.<signature>, signed with the
+    // own token, and what `prattle mcp` serves a session with. It can't use manage. prattle_[<id>_]run.<agent>.<expires>.<signature>, signed with the
     // workspace's secret over the token it was asked for with (the agent's own, or the prattle command's), so it lasts
     // a day at most, and ends sooner if that token is revoked or replaced.
-    pub fn run_token(&self, c: &Conn, me: &Member) -> R<(String, i64)> {
+    // `end`: when the login it was asked for with ends.
+    pub fn run_token(&self, c: &Conn, me: &Member, end: Option<i64>) -> R<(String, i64)> {
         if !me.is_agent() || me.is_key() || me.run {
             return fail("Only an agent's own token gets a run token.", 403);
         }
         let column = if me.command { "command_token_hash" } else { "token_hash" };
         let hash: Option<String> = c.opt(&format!("SELECT {column} FROM members WHERE id = $1"), params![me.id], |r| r.get(0))?.flatten();
         let Some(hash) = hash else { return fail("This agent has no token.", 403) };
-        let expires = js::now_ms() + DAY;
+        let expires = (js::now_ms() + DAY).min(end.unwrap_or(i64::MAX));
         let prefix = self.id.as_ref().map_or_else(|| format!("{TOKEN_PREFIX}_"), |id| format!("{TOKEN_PREFIX}_{id}_"));
         Ok((format!("{prefix}run.{}.{expires}.{}", me.id, self.run_signature(me.id, expires, &hash)), expires))
     }
@@ -1371,7 +1373,9 @@ impl Workspace {
             None => rest,
         };
         let command = rest.starts_with("cmd.");
-        let own = Key { hash: sha256_hex(token), in_command: command, run: false, command };
+        // A login that ended matches nothing, so neither it nor a new run token from it works.
+        let hash = if crate::oauth::login_over(token) { String::new() } else { sha256_hex(token) };
+        let own = Key { hash, in_command: command, run: false, command };
         let Some([agent, expires, signature]) = rest.strip_prefix("run.").map(|r| r.splitn(3, '.').collect::<Vec<_>>()).and_then(|p| <[&str; 3]>::try_from(p).ok()) else { return Ok(own) };
         let (Ok(agent), Ok(expires)) = (agent.parse::<i64>(), expires.parse::<i64>()) else { return Ok(own) };
         if expires <= js::now_ms() {
@@ -1419,6 +1423,9 @@ impl Workspace {
 
     // Why a token that auth refused stopped working, when it once did.
     pub fn auth_failure(&self, c: &Conn, token: &str) -> R<Option<String>> {
+        if crate::oauth::login_over(token) {
+            return Ok(Some(crate::oauth::login_over_msg()));
+        }
         // `back`: an owner added the removed person back, or they're a member again with the same sign-in.
         let sql = "SELECT m.kind, m.revoked_at IS NOT NULL, p.revoked_at IS NOT NULL, m.token_expires_at, p.handle,
         p.revoked_at IS NOT NULL AND (EXISTS (SELECT 1 FROM removed_addresses WHERE removed_at = p.revoked_at AND added_back_at IS NOT NULL)

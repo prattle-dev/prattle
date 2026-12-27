@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Outlet, useNavigate, useRouterState, useSearch as useRouteSearch } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { justJoined } from './api/client.ts';
 import { useDirectory } from './api/queries.ts';
 import type { Channel, FileRef, MeResponse } from './api/types.ts';
 import { Sidebar } from './components/Sidebar.tsx';
@@ -67,6 +68,13 @@ export function Shell({ me }: { me: MeResponse }) {
   const threadOpen = t !== undefined;
 
   useEffect(() => setNavOpen(false), [path]);
+
+  // Someone who just joined a workspace in use starts with Connect an agent; an empty one opens on its first run, which has
+  // the same line.
+  const here = directory.data;
+  useEffect(() => {
+    if (here && justJoined() && here.channels.some((c) => c.message_count) && !here.members.some((m) => m.owner === me.me.handle)) setConnecting(true);
+  }, [!here]);
 
 
   const session = useMemo<Session>(
