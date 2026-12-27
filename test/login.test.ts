@@ -644,7 +644,7 @@ test('prattle mcp sends its token nowhere else, repeats nothing that may have go
     mkdirSync(join(home, '.config/prattle'), { recursive: true });
     const file = join(home, '.config/prattle/claude.token');
     writeFileSync(file, `prattle_cmd.secret\nhttp://127.0.0.1:${here}\n`);
-    const start = (port: number) => local(CLIENT[0]!, [...CLIENT.slice(1).map((a) => absolute(ROOT, a)), 'mcp', '--url', `http://127.0.0.1:${port}`, '--token-file', file], home);
+    const start = (port: number) => local(absolute(ROOT, CLIENT[0]!), [...CLIENT.slice(1), 'mcp', '--url', `http://127.0.0.1:${port}`, '--token-file', file], home);
     const client = start(here!);
     const call = async (name: string) => (await client.ask({ id: name, method: 'tools/call', params: { name } }))[0];
     assert.match((await call('redirect')).error.message, /HTTP 307/);
